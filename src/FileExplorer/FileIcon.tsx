@@ -65,24 +65,28 @@ export interface FileIconProps {
   style?: React.CSSProperties;
 }
 
-export const FileIcon: React.FC<FileIconProps> = ({
+export const FileIcon: React.FC<FileIconProps> = React.memo(({
   name,
   path,
   isDirectory = false,
   isLoading = false,
   style,
 }) => {
-  if (isLoading) {
-    return <span style={{ marginRight: '8px', ...style }}>⏳</span>;
-  }
-
   const ext = !isDirectory && name.includes('.') ? name.split('.').pop() || '' : '';
-  const isSpecial = !isDirectory && (ext.toLowerCase() === 'exe' || ext.toLowerCase() === 'lnk' || ext.toLowerCase() === 'ico');
-  const cacheKey = isDirectory ? '__dir__' : (isSpecial && path ? `file:${path.toLowerCase()}` : `ext:${ext.toLowerCase()}`);
+  const extLower = ext.toLowerCase();
+  const isSpecial = !isDirectory && (extLower === 'exe' || extLower === 'lnk' || extLower === 'ico');
+  const cacheKey = isDirectory ? '__dir__' : (isSpecial && path ? `file:${path.toLowerCase()}` : `ext:${extLower}`);
 
-  const [iconSrc, setIconSrc] = useState<string | null>(() => iconCache.get(cacheKey) || null);
+  const cachedIcon = iconCache.get(cacheKey) || null;
+  const [iconSrc, setIconSrc] = useState<string | null>(cachedIcon);
 
   useEffect(() => {
+    if (isLoading) return;
+    const hit = iconCache.get(cacheKey);
+    if (hit) {
+      setIconSrc((prev) => (prev === hit ? prev : hit));
+      return;
+    }
     let mounted = true;
     requestIcon(cacheKey, path, ext, isDirectory, (icon) => {
       if (mounted) setIconSrc(icon);
@@ -90,12 +94,17 @@ export const FileIcon: React.FC<FileIconProps> = ({
     return () => {
       mounted = false;
     };
-  }, [cacheKey, path, ext, isDirectory]);
+  }, [cacheKey, path, ext, isDirectory, isLoading]);
 
-  if (iconSrc) {
+  if (isLoading) {
+    return <span style={{ marginRight: '8px', ...style }}>⏳</span>;
+  }
+
+  const resolvedIcon = cachedIcon || iconSrc;
+  if (resolvedIcon) {
     return (
       <img
-        src={iconSrc}
+        src={resolvedIcon}
         alt=""
         style={{
           width: 16,
@@ -111,6 +120,6 @@ export const FileIcon: React.FC<FileIconProps> = ({
   }
 
   return <span style={{ marginRight: '8px', ...style }}>{isDirectory ? '📁' : '📄'}</span>;
-};
+});
 
 export default FileIcon;

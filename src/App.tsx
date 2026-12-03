@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { appConfigDir, join } from '@tauri-apps/api/path';
-import { readTextFile, writeTextFile, exists } from '@tauri-apps/plugin-fs';
+import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import Toolbar from './components/Toolbar/Toolbar';
 import FileExplorer, { FileExplorerRef, SelectionStatus } from './FileExplorer/FileExplorer';
 import PreferenceDialog from './Menu/PreferenceDialog';
@@ -134,7 +134,9 @@ function App() {
     }
   };
 
-  const saveConfig = async (updates: Partial<AppConfig>) => {
+  const configPathCacheRef = useRef<string | null>(null);
+
+  const saveConfig = useCallback(async (updates: Partial<AppConfig>) => {
     if (updates.view) {
       setCurrentView(updates.view);
     }
@@ -145,9 +147,13 @@ function App() {
       const newConfig = { ...prev, ...updates };
       (async () => {
         try {
-          const configDir = await appConfigDir();
-          await ensureDir(configDir);
-          const configPath = await join(configDir, 'config.json');
+          let configPath = configPathCacheRef.current;
+          if (!configPath) {
+            const configDir = await appConfigDir();
+            await ensureDir(configDir);
+            configPath = await join(configDir, 'config.json');
+            configPathCacheRef.current = configPath;
+          }
           await writeTextFile(configPath, JSON.stringify(newConfig, null, 2));
         } catch (e) {
           console.error('Failed to save config:', e);
@@ -155,7 +161,7 @@ function App() {
       })();
       return newConfig;
     });
-  };
+  }, [i18n]);
 
   const triggerZoomChange = (delta: number | 'reset') => {
     setZoomLevel(prev => {
@@ -217,7 +223,20 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let isMounted = true;
+    let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+    // 라이선스 정보는 첫 화면(configLoaded)을 막지 않고 병렬로 비동기 조회
+    invoke<LicenseInfo>('get_license_info')
+      .then((info) => {
+        if (isMounted) setLicenseInfo(info);
+      })
+      .catch((e) => {
+        console.error('[App] 라이센스 정보 로드 실패:', e);
+      });
+
     const initConfig = async () => {
+      let shouldCheckUpdates = true;
       try {
         // 1. URL 파라미터 우선 처리 (설정 로드 실패와 무관하게 동작해야 함)
         const params = new URLSearchParams(window.location.search);
@@ -234,9 +253,17 @@ function App() {
 
         const configDir = await appConfigDir();
         const configPath = await join(configDir, 'config.json');
+        configPathCacheRef.current = configPath;
 
-        if (await exists(configPath)) {
-          const content = await readTextFile(configPath);
+        // exists() 추가 IPC 왕복 없이 바로 읽기 시도
+        let content: string | null = null;
+        try {
+          content = await readTextFile(configPath);
+        } catch {
+          console.warn('[App] 설정 파일(config.json)이 존재하지 않습니다.');
+        }
+
+        if (content && isMounted) {
           const parsed = JSON.parse(content);
 
           setConfig(parsed);
@@ -258,35 +285,34 @@ function App() {
             setZoomLevel(parsed.zoomLevel);
             applyZoom(parsed.zoomLevel);
           }
-          if (!parsed.disableUpdateCheck) {
-            checkForUpdates(
-              false,
-              (title, message) => setGlobalAlert({title, message}),
-              (title, message, onYes) => setGlobalConfirm({title, message, onConfirm: onYes})
-            );
+          if (parsed.disableUpdateCheck) {
+            shouldCheckUpdates = false;
           }
-        } else {
-          console.warn('[App] 설정 파일(config.json)이 존재하지 않습니다.');
-          checkForUpdates(
-            false,
-            (title, message) => setGlobalAlert({title, message}),
-            (title, message, onYes) => setGlobalConfirm({title, message, onConfirm: onYes})
-          );
-        }
-
-        try {
-          const info: LicenseInfo = await invoke('get_license_info');
-          setLicenseInfo(info);
-        } catch (e) {
-          console.error('[App] 라이센스 정보 로드 실패:', e);
         }
       } catch (e) {
         console.error('[App] 설정 로드 실패:', e);
       } finally {
-        setConfigLoaded(true);
+        if (isMounted) {
+          setConfigLoaded(true);
+          if (shouldCheckUpdates) {
+            // 업데이트 확인 네트워크 요청은 초기 렌더링 완료 후 백그라운드로 지연 실행
+            updateCheckTimer = setTimeout(() => {
+              checkForUpdates(
+                false,
+                (title, message) => setGlobalAlert({ title, message }),
+                (title, message, onYes) => setGlobalConfirm({ title, message, onConfirm: onYes })
+              );
+            }, 3000);
+          }
+        }
       }
     };
     initConfig();
+
+    return () => {
+      isMounted = false;
+      if (updateCheckTimer) clearTimeout(updateCheckTimer);
+    };
   }, []);
 
   // 웹뷰의 기본 파일 드롭 동작(파일 열기) 방지
@@ -489,7 +515,8 @@ function App() {
     let lastFocusRefresh = 0;
     const handleFocus = () => {
       const now = Date.now();
-      if (now - lastFocusRefresh > 400) {
+      // 포커스 복귀마다 과도한 전체 트리/목록 갱신 폭주를 막기 위해 5초 쓰로틀 적용
+      if (now - lastFocusRefresh > 5000) {
         lastFocusRefresh = now;
         fileExplorerRef.current?.refresh();
       }

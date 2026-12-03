@@ -276,12 +276,33 @@ pub fn get_icon(path: Option<&str>, ext: Option<&str>, is_dir: bool) -> Option<S
 }
 
 #[tauri::command]
-pub fn get_file_icons(requests: Vec<IconRequest>) -> HashMap<String, String> {
-    let mut result = HashMap::new();
-    for req in requests {
-        if let Some(icon) = get_icon(req.path.as_deref(), req.extension.as_deref(), req.is_dir) {
-            result.insert(req.key, icon);
+pub async fn get_file_icons(requests: Vec<IconRequest>) -> HashMap<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        let should_uninit = unsafe {
+            use windows61::Win32::Foundation::{S_FALSE, S_OK};
+            use windows61::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            hr == S_OK || hr == S_FALSE
+        };
+
+        let mut result = HashMap::with_capacity(requests.len());
+        for req in requests {
+            if let Some(icon) = get_icon(req.path.as_deref(), req.extension.as_deref(), req.is_dir)
+            {
+                result.insert(req.key, icon);
+            }
         }
-    }
-    result
+
+        #[cfg(target_os = "windows")]
+        if should_uninit {
+            unsafe {
+                windows61::Win32::System::Com::CoUninitialize();
+            }
+        }
+
+        result
+    })
+    .await
+    .unwrap_or_default()
 }

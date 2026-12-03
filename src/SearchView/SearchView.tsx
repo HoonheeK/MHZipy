@@ -274,26 +274,45 @@ export default function SearchView({
     }
   }, []);
 
-  // Auto-save search config (Debounced)
+  // Auto-save search config (Debounced, 콜백 레퍼런스 변경 및 무변경 중복 저장 방지)
+  const onSaveSearchConfigRef = useRef(onSaveSearchConfig);
   useEffect(() => {
-    if (!onSaveSearchConfig) return;
+    onSaveSearchConfigRef.current = onSaveSearchConfig;
+  }, [onSaveSearchConfig]);
+
+  const lastSavedSearchConfigJsonRef = useRef<string | null>(null);
+  useEffect(() => {
+    const nextConfig: SearchConfig = {
+      query: localQuery,
+      useRegex,
+      sizeQuery,
+      type: selectedType,
+      dateAfter,
+      dateBefore,
+      showFilters,
+      searchMode,
+      directorySearchPaths: Array.from(directorySearchPaths),
+      presets,
+      recentSearches
+    };
+    const serialized = JSON.stringify(nextConfig);
+
+    // 초기 마운트 시 현재 상태를 기준점으로 기록만 하고 불필요한 디스크 쓰기 생략
+    if (lastSavedSearchConfigJsonRef.current === null) {
+      lastSavedSearchConfigJsonRef.current = serialized;
+      return;
+    }
+    if (serialized === lastSavedSearchConfigJsonRef.current) {
+      return;
+    }
+
     const handler = setTimeout(() => {
-      onSaveSearchConfig({
-        query: localQuery,
-        useRegex,
-        sizeQuery,
-        type: selectedType,
-        dateAfter,
-        dateBefore,
-        showFilters,
-        searchMode,
-        directorySearchPaths: Array.from(directorySearchPaths),
-        presets,
-        recentSearches
-      });
+      if (!onSaveSearchConfigRef.current) return;
+      lastSavedSearchConfigJsonRef.current = serialized;
+      onSaveSearchConfigRef.current(nextConfig);
     }, 1000);
     return () => clearTimeout(handler);
-  }, [localQuery, useRegex, sizeQuery, selectedType, dateAfter, dateBefore, showFilters, searchMode, directorySearchPaths, presets, recentSearches, onSaveSearchConfig]);
+  }, [localQuery, useRegex, sizeQuery, selectedType, dateAfter, dateBefore, showFilters, searchMode, directorySearchPaths, presets, recentSearches]);
 
   // Regex 유효성 검사 및 에러 상태 관리 (사이드 이펙트 분리)
   useEffect(() => {

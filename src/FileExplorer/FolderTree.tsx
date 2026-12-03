@@ -1,7 +1,20 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { checkPathPermission } from '../command/fileOperations';
 import { getDragPayload, consumeDragPayload, resolveExternalDropPaths, decideExternalDropOp } from '../utils/crossWindowDrag';
+
+const folderNameCollator = new Intl.Collator(undefined, { numeric: true });
+
+function isSameFolderList(
+  prev: { name: string; path: string }[],
+  next: { name: string; path: string }[]
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i].path !== next[i].path || prev[i].name !== next[i].name) return false;
+  }
+  return true;
+}
 
 export interface WebFolderBadgeInfo {
   wfName: string;
@@ -39,7 +52,7 @@ interface FolderTreeProps {
   depth?: number;
 }
 
-export default function FolderTree({ path, name, onSelect, activePath, selectedPaths, expandedPaths, onToggleExpand, onMove, refreshTrigger, onContextMenu, clipboard, editableFolders, readonlyFolders, allowedPaths, renamingPath, onStartRename, onFinishRename, onCancelRename, renameText, onRenameTextChange, showMessage, webFolderBadges, isRoot: _isRoot, depth = 0 }: FolderTreeProps) {
+const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, selectedPaths, expandedPaths, onToggleExpand, onMove, refreshTrigger, onContextMenu, clipboard, editableFolders, readonlyFolders, allowedPaths, renamingPath, onStartRename, onFinishRename, onCancelRename, renameText, onRenameTextChange, showMessage, webFolderBadges, isRoot: _isRoot, depth = 0 }: FolderTreeProps) {
   const isAncestorOf = (ancestor: string, descendant: string) => {
     if (!descendant.startsWith(ancestor)) return false;
     if (descendant.length === ancestor.length) return true;
@@ -141,7 +154,7 @@ export default function FolderTree({ path, name, onSelect, activePath, selectedP
                     path: p
                   }));
                 }
-                setSubFolders(finalDrives);
+                setSubFolders((prev) => (isSameFolderList(prev, finalDrives) ? prev : finalDrives));
               }
             } catch (e) {
               console.error('Failed to get drives:', e);
@@ -149,20 +162,13 @@ export default function FolderTree({ path, name, onSelect, activePath, selectedP
             return;
           }
 
-          const entries = await invoke<{ name: string; path: string; isDirectory: boolean; isFile: boolean; isSymlink: boolean }[]>('read_directory', { path });
-          if (!isMounted) return;
-
-          let folders = entries
-            .filter((entry) => entry.isDirectory)
-            .map((entry) => ({
-              name: entry.name,
-              path: entry.path,
-            }));
+          // 경량 하위 폴더 전용 커맨드 사용 (파일 제외 및 개별 stat/metadata 생략)
+          const folders = await invoke<{ name: string; path: string }[]>('read_subdirectories', { path });
           if (!isMounted) return;
 
           // 이름순 정렬
-          folders.sort((a, b) => a.name.localeCompare(b.name));
-          setSubFolders(folders);
+          folders.sort((a, b) => folderNameCollator.compare(a.name, b.name));
+          setSubFolders((prev) => (isSameFolderList(prev, folders) ? prev : folders));
         } catch (error) {
           if (isMounted) {
             console.error(`Failed to read directory ${path}:`, error);
@@ -473,4 +479,6 @@ export default function FolderTree({ path, name, onSelect, activePath, selectedP
       )}
     </div>
   );
-}
+});
+
+export default FolderTree;

@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, forwardRef, useImperativeHandle } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, forwardRef, useImperativeHandle } from "react";
 import { useTranslation } from "react-i18next";
 import { dirname, join } from '@tauri-apps/api/path';
 import { mkdir, rename } from '@tauri-apps/plugin-fs';
@@ -314,8 +314,16 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   // 트리의 루트는 항상 My PC로 고정하여 일관성 유지
   const treeRoot = { path: "My PC", name: "My PC" };
 
-  // Props로부터 expandedPaths 초기화 및 관리
-  const expandedPaths = new Set(config.expandedPaths || ["My PC"]);
+  // Props로부터 expandedPaths 초기화 및 관리 (메모이제이션으로 불필요한 하위 트리 리렌더 방지)
+  const expandedPaths = useMemo(() => new Set(config.expandedPaths || ["My PC"]), [config.expandedPaths]);
+
+  const handleColumnSettingsChange = useCallback((newSettings: { key: string; visible: boolean }[]) => {
+    onSaveConfig({ columnSettings: newSettings });
+  }, [onSaveConfig]);
+
+  const handleSaveSearchConfig = useCallback((newSearchConfig: SearchConfig) => {
+    onSaveConfig({ search: newSearchConfig });
+  }, [onSaveConfig]);
 
   useEffect(() => {
     const closeMenu = () => setContextMenu(null);
@@ -990,8 +998,8 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         columnSettings={config.columnSettings}
         clipboard={clipboard}
         canPaste={!!clipboard && clipboard.paths.length > 0}
-        onColumnSettingsChange={(newSettings) => onSaveConfig({ columnSettings: newSettings })}
-        onSaveSearchConfig={(newSearchConfig) => onSaveConfig({ search: newSearchConfig })}
+        onColumnSettingsChange={handleColumnSettingsChange}
+        onSaveSearchConfig={handleSaveSearchConfig}
         usePdfWorker={config.usePdfWorker}
         useImageViewer={config.useImageViewer}
         useVideoPlayer={config.useVideoPlayer}

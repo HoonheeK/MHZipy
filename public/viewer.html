@@ -397,16 +397,53 @@
         /* Search Bar */
         #search-bar {
             position: absolute; top: 10px; right: 20px;
-            background: white; border-radius: 4px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
-            display: none; flex-direction: column; z-index: 100; min-width: 300px;
+            background: white; border-radius: 6px;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.25);
+            display: none; flex-direction: column; z-index: 100; min-width: 320px;
+            overflow: hidden;
         }
         #search-bar.visible { display: flex; }
-        #search-controls { padding: 8px 12px; display: flex; align-items: center; gap: 8px; }
-        #search-input { padding: 4px 8px; border: 1px solid #ccc; border-radius: 3px; outline: none; }
-        .search-btn { cursor: pointer; padding: 4px 8px; background: #eee; border: 1px solid #ccc; border-radius: 3px; font-size: 12px; }
+        #search-controls { padding: 8px 12px; display: flex; align-items: center; gap: 6px; position: relative; }
+        #search-input { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; outline: none; flex: 1; min-width: 140px; font-size: 13px; }
+        #search-input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,0.18); }
+        .search-btn { cursor: pointer; padding: 4px 8px; background: #eee; border: 1px solid #ccc; border-radius: 4px; font-size: 12px; flex-shrink: 0; }
         .search-btn:hover { background: #ddd; }
-        #search-status { font-size: 12px; color: #666; min-width: 60px; text-align: center; }
+        .search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        #search-status {
+            font-size: 12px; color: #555; min-width: 72px; text-align: center;
+            display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+            white-space: nowrap; flex-shrink: 0;
+        }
+        #search-status.searching { color: #2563eb; font-weight: 600; }
+        #search-status.no-results { color: #dc2626; font-weight: 500; }
+        .search-spinner {
+            display: inline-block; width: 12px; height: 12px;
+            border: 2px solid rgba(37, 99, 235, 0.25);
+            border-top-color: #2563eb;
+            border-radius: 50%;
+            animation: searchSpin 0.7s linear infinite;
+            flex-shrink: 0;
+        }
+        @keyframes searchSpin {
+            to { transform: rotate(360deg); }
+        }
+        #search-progress-bar {
+            width: 100%; height: 2px; background: #e2e8f0;
+            overflow: hidden; display: none;
+        }
+        #search-bar.is-searching #search-progress-bar { display: block; }
+        #search-progress-fill {
+            height: 100%; width: 35%; background: #2563eb;
+            transition: width 0.15s ease;
+        }
+        #search-progress-fill.indeterminate {
+            width: 40%;
+            animation: searchProgressSlide 1.1s ease-in-out infinite;
+        }
+        @keyframes searchProgressSlide {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(350%); }
+        }
         #search-close { margin-left: auto; }
         
         #search-results {
@@ -1234,11 +1271,12 @@
             <div id="search-bar">
                 <div id="search-controls">
                     <input id="search-input" type="text" placeholder="Search (Enter)">
-                    <button class="search-btn" id="search-prev">▲</button>
-                    <button class="search-btn" id="search-next">▼</button>
-                    <span id="search-status"></span>
-                    <button class="search-btn" id="search-close">✕</button>
+                    <button class="search-btn" id="search-prev" title="Previous match (Shift+Enter)">▲</button>
+                    <button class="search-btn" id="search-next" title="Next match (Enter)">▼</button>
+                    <span id="search-status" aria-live="polite"></span>
+                    <button class="search-btn" id="search-close" title="Close (Esc)">✕</button>
                 </div>
+                <div id="search-progress-bar"><div id="search-progress-fill" class="indeterminate"></div></div>
                 <div id="search-results"></div>
             </div>
 
@@ -1602,32 +1640,41 @@
         </div>
     </div>
 
-    <!-- PDF-Lib for Client-side PDF editing, drawing, and embedding -->
-    <script src="/lib/pdf-lib.min.js"></script>
+    <!-- PDF-Lib for Client-side PDF editing, drawing, and embedding (deferred so initial PDF viewing is never blocked) -->
+    <script defer src="/lib/pdf-lib.min.js"></script>
 
     <!-- pdf.js 라이브러리를 로드합니다. 프로젝트의 버전에 맞게 수정할 수 있습니다. -->
     <script type="module">
         import * as pdfjsLib from '/lib/pdfjs/pdf.min.mjs';
-        import * as pdfjsWorker from '/lib/pdfjs/pdf.worker.min.mjs';
 
-        // Fake worker fallback 및 브라우저 환경 완벽 호환을 위해 전역 등록
-        window.pdfjsWorker = pdfjsWorker;
-        globalThis.pdfjsWorker = pdfjsWorker;
-
-        // 워커 경로 및 인스턴스 설정
+        // 워커 경로 및 인스턴스 설정 (Dedicated Worker 우선, 실패 시에만 메인 스레드 폴백 동적 로드)
         pdfjsLib.GlobalWorkerOptions.workerSrc = `/lib/pdfjs/pdf.worker.min.mjs`;
         try {
             const workerUrl = new URL('/lib/pdfjs/pdf.worker.min.mjs', window.location.href).href;
             const worker = new Worker(workerUrl, { type: 'module' });
             pdfjsLib.GlobalWorkerOptions.workerPort = worker;
         } catch (e) {
-            console.warn('Dedicated Worker creation failed, using preloaded worker module:', e);
+            console.warn('Dedicated Worker creation failed, loading fallback worker module:', e);
+            try {
+                const pdfjsWorker = await import('/lib/pdfjs/pdf.worker.min.mjs');
+                window.pdfjsWorker = pdfjsWorker;
+                globalThis.pdfjsWorker = pdfjsWorker;
+            } catch (fallbackErr) {
+                console.error('Fallback worker module load failed:', fallbackErr);
+            }
         }
 
         let pdfDoc = null;
-        let pageTextContents = []; // 검색을 위해 각 페이지의 텍스트와 뷰포트 정보를 저장
-        let searchResults = [];
+        let _cachedPages = new Map();     // pageNum -> PDFPageProxy (줌/회전 시 재사용)
+        let _pageTextCache = new Map();   // pageNum -> { items, fullText, fullTextLower, itemRanges } (문서 단위 텍스트 캐시)
+        let _pageTextPromises = new Map();// pageNum -> 진행 중인 getTextContent Promise 중복 방지
+        let searchResults = [];           // [{ el, pageNum }]
         let currentSearchIndex = -1;
+        let _searchToken = 0;             // 진행 중인 검색 취소용 토큰
+        let _isSearching = false;
+        let _lastCompletedSearchQuery = '';
+        let _thumbnailsRendered = false;
+        let _thumbnailObserver = null;
         let currentScale = 1.5; // 기본 스케일
         let currentRotation = 0; // 기본 회전 각도
         let selectedPageNum = null; // 선택된 페이지 번호 (줌 앵커용)
@@ -1999,6 +2046,17 @@
             }
 
             // 이전 문서 파기 (메모리 누수 방지)
+            _searchToken++;
+            _isSearching = false;
+            _lastCompletedSearchQuery = '';
+            _cachedPages.clear();
+            _pageTextCache.clear();
+            _pageTextPromises.clear();
+            _thumbnailsRendered = false;
+            if (_thumbnailObserver) {
+                _thumbnailObserver.disconnect();
+                _thumbnailObserver = null;
+            }
             if (pdfDoc) {
                 await pdfDoc.destroy();
                 pdfDoc = null;
@@ -2118,11 +2176,16 @@
 
                 await renderPages();
 
-                // 썸네일 렌더링 (메인 페이지 렌더링 후 백그라운드 로드)
-                renderThumbnails();
+                // 썸네일은 Pages 패널이 실제로 열려 있을 때만 지연 로드 (초기 로딩 및 검색 워커 점유 방지)
+                const sidebarEl = document.getElementById('sidebar');
+                if (sidebarEl && sidebarEl.classList.contains('open') && document.getElementById('pages-panel')?.classList.contains('active')) {
+                    renderThumbnails();
+                }
 
                 // 스크롤 이벤트 리스너 등록
                 const scrollEl = document.getElementById('viewer-scroll-container');
+                scrollEl.removeEventListener('scroll', handleScroll);
+                scrollEl.removeEventListener('scroll', onScrollRenderCheck);
                 scrollEl.addEventListener('scroll', handleScroll);
                 scrollEl.addEventListener('scroll', onScrollRenderCheck);
             } catch (error) {
@@ -2141,6 +2204,62 @@
         let _pageDataList = [];       // 모든 페이지의 메타데이터
         let _renderedPages = new Set(); // 이미 렌더링된 페이지 인덱스
         let _renderVersion = 0;       // 줌 변경 시 이전 렌더링 취소용
+
+        // PDFPageProxy 캐시 헬퍼 (줌/회전/검색/썸네일 간 재사용)
+        async function getCachedPage(pageNum) {
+            if (!pdfDoc) return null;
+            if (_cachedPages.has(pageNum)) return _cachedPages.get(pageNum);
+            const page = await pdfDoc.getPage(pageNum);
+            _cachedPages.set(pageNum, page);
+            return page;
+        }
+
+        // 페이지 텍스트 추출 및 검색용 인덱스 생성 (문서 단위 캐시 + 중복 추출 방지)
+        async function extractPageTextData(pageNum) {
+            if (_pageTextCache.has(pageNum)) return _pageTextCache.get(pageNum);
+            if (_pageTextPromises.has(pageNum)) return _pageTextPromises.get(pageNum);
+
+            const promise = (async () => {
+                const page = await getCachedPage(pageNum);
+                if (!page) return null;
+                const textContent = await page.getTextContent();
+                const items = textContent.items || [];
+                const itemRanges = [];
+                let fullText = '';
+
+                for (let i = 0; i < items.length; i++) {
+                    const item = items[i];
+                    const str = item.str || '';
+                    if (str.length > 0) {
+                        const start = fullText.length;
+                        fullText += str;
+                        const end = fullText.length;
+                        itemRanges.push({ start, end, item });
+                    }
+                    if (item.hasEOL && fullText.length > 0 && !/\s$/.test(fullText)) {
+                        fullText += ' ';
+                    }
+                }
+
+                const entry = {
+                    pageNum,
+                    textContent,
+                    items,
+                    fullText,
+                    fullTextLower: fullText.toLowerCase(),
+                    itemRanges,
+                };
+                _pageTextCache.set(pageNum, entry);
+                return entry;
+            })();
+
+            _pageTextPromises.set(pageNum, promise);
+            try {
+                return await promise;
+            } finally {
+                _pageTextPromises.delete(pageNum);
+            }
+        }
 
         // 개별 페이지 렌더링 함수
         async function renderSinglePage(pageData, version) {
@@ -2169,12 +2288,13 @@
             await page.render({ canvasContext: context, viewport: renderViewport }).promise;
             if (version !== _renderVersion) return;
 
-            // 검색을 위해 텍스트 컨텐츠 추출 및 저장
+            // 검색 및 텍스트 선택을 위해 캐시된 텍스트 컨텐츠 재사용 (중복 getTextContent 방지)
             try {
-                const textContent = await page.getTextContent();
-                if (version !== _renderVersion) return;
-                
-                // 텍스트 레이어 렌더링
+                const textEntry = await extractPageTextData(pageNum);
+                if (version !== _renderVersion || !textEntry) return;
+                const textContent = textEntry.textContent;
+
+                // 텍스트 레이어 렌더링 (DocumentFragment로 일괄 삽입하여 DOM 리플로우 최소화)
                 if (typeof pdfjsLib.renderTextLayer === 'function') {
                     const renderTask = pdfjsLib.renderTextLayer({
                         textContentSource: textContent,
@@ -2184,32 +2304,29 @@
                     });
                     if (renderTask.promise) await renderTask.promise;
                 } else {
-                    textContent.items.forEach(item => {
-                        if (!item.str) return;
+                    const frag = document.createDocumentFragment();
+                    for (let i = 0; i < textContent.items.length; i++) {
+                        const item = textContent.items[i];
+                        if (!item.str) continue;
+                        const tx = item.transform;
+                        if (!tx) continue;
+
                         const span = document.createElement('span');
                         span.textContent = item.str;
-                        
-                        const tx = item.transform;
-                        if (!tx) return;
-                        
+
                         const [vx, vy] = viewport.convertToViewportPoint(tx[4], tx[5]);
                         const fontSize = Math.sqrt(tx[2] * tx[2] + tx[3] * tx[3]);
                         const scaledFontSize = fontSize * viewport.scale;
-                        
+
                         span.style.left = `${vx}px`;
                         span.style.top = `${vy - scaledFontSize}px`;
                         span.style.fontSize = `${scaledFontSize}px`;
                         span.style.fontFamily = 'sans-serif';
-                        
-                        textLayerDiv.appendChild(span);
-                    });
-                }
 
-                pageTextContents.push({
-                    pageNum,
-                    viewport,
-                    items: textContent.items
-                });
+                        frag.appendChild(span);
+                    }
+                    textLayerDiv.appendChild(frag);
+                }
             } catch (e) {
                 console.warn(`Failed to extract text from page ${pageNum}:`, e);
             }
@@ -2328,13 +2445,6 @@
                         console.error(`Error rendering page index ${idx}:`, renderErr);
                     }
                 }
-
-                // 검색어가 있다면 검색 재실행
-                if (version === _renderVersion) {
-                    pageTextContents.sort((a, b) => a.pageNum - b.pageNum);
-                    const searchInput = document.getElementById('search-input');
-                    if (searchInput.value) performSearch(searchInput.value, false);
-                }
             } finally {
                 _isLazyRendering = false;
                 if (_pendingLazyRender) {
@@ -2356,9 +2466,7 @@
             const container = document.getElementById('viewer-content');
             const scrollContainer = document.getElementById('viewer-scroll-container');
             container.innerHTML = '';
-            pageTextContents = [];
             searchResults = [];
-            document.getElementById('search-status').textContent = '';
 
             // 이전 렌더링 무효화
             _renderVersion++;
@@ -2368,22 +2476,39 @@
             if (!pdfDoc) return;
 
             const version = _renderVersion;
+            const totalPages = pdfDoc.numPages;
 
-            // === 1단계: 모든 페이지의 플레이스홀더(wrapper)를 먼저 생성 ===
-            for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-                try {
-                    const page = await pdfDoc.getPage(pageNum);
-                    // 사용자가 요청한 전체 표시용 논리적 뷰포트
+            // === 1단계: 모든 페이지의 플레이스홀더(wrapper)를 배치 병렬 로드 + DocumentFragment로 일괄 생성 ===
+            const MAX_CANVAS_DIMENSION = 16384;
+            const BATCH_SIZE = 8;
+            const frag = document.createDocumentFragment();
+
+            for (let start = 1; start <= totalPages; start += BATCH_SIZE) {
+                if (version !== _renderVersion) return;
+                const end = Math.min(totalPages, start + BATCH_SIZE - 1);
+                const batchPromises = [];
+                for (let pageNum = start; pageNum <= end; pageNum++) {
+                    batchPromises.push(
+                        getCachedPage(pageNum).then(page => ({ pageNum, page })).catch(pageErr => {
+                            console.error(`Failed to load page ${pageNum}:`, pageErr);
+                            return { pageNum, page: null };
+                        })
+                    );
+                }
+                const batchResults = await Promise.all(batchPromises);
+                if (version !== _renderVersion) return;
+
+                for (const { pageNum, page } of batchResults) {
+                    if (!page) continue;
                     const targetViewport = page.getViewport({ scale: currentScale, rotation: currentRotation });
-                    
+
                     // Canvas 크기 제한 (Chromium 하드웨어 한계 방어: 16384px)
-                    const MAX_CANVAS_DIMENSION = 16384;
                     let canvasViewport = targetViewport;
                     if (targetViewport.width > MAX_CANVAS_DIMENSION || targetViewport.height > MAX_CANVAS_DIMENSION) {
                         const scaleFactor = Math.min(MAX_CANVAS_DIMENSION / targetViewport.width, MAX_CANVAS_DIMENSION / targetViewport.height);
                         canvasViewport = page.getViewport({ scale: currentScale * scaleFactor, rotation: currentRotation });
                     }
-                    
+
                     // 페이지 래퍼 생성 (빈 플레이스홀더: 항상 전체 targetViewport 크기 유지하여 무제한 확대 가능)
                     const pageWrapper = document.createElement('div');
                     pageWrapper.className = 'page-wrapper';
@@ -2391,19 +2516,18 @@
                     pageWrapper.id = `page-${pageNum}`;
                     pageWrapper.style.width = `${targetViewport.width}px`;
                     pageWrapper.style.height = `${targetViewport.height}px`;
-                    container.appendChild(pageWrapper);
+                    frag.appendChild(pageWrapper);
 
                     _pageDataList.push({ pageNum, page, targetViewport, canvasViewport, viewport: targetViewport, pageWrapper });
 
                     if (pageNum === 1 && window.__SOURCE_PPTX_PATH__) {
                         updateStatusBarSource(window.__SOURCE_PPTX_PATH__);
                     }
-                } catch (pageErr) {
-                    console.error(`Failed to load page ${pageNum}:`, pageErr);
                 }
             }
 
             if (version !== _renderVersion) return;
+            container.appendChild(frag);
 
             // 컨테이너 너비 및 레이아웃 동적 조정:
             const availableWidth = scrollContainer ? (scrollContainer.clientWidth - 48) : 800;
@@ -2445,6 +2569,15 @@
 
             // === 2단계: 현재 보이는 페이지만 렌더링 (나머지는 스크롤 시 지연 렌더링) ===
             await renderVisiblePages();
+
+            // 줌/회전 등으로 페이지가 재구성된 경우, 활성 검색 하이라이트를 캐시에서 즉시 복원
+            if (version === _renderVersion) {
+                const activeQuery = document.getElementById('search-input')?.value?.trim();
+                const searchBarEl = document.getElementById('search-bar');
+                if (activeQuery && searchBarEl && searchBarEl.classList.contains('visible')) {
+                    performSearch(activeQuery, false);
+                }
+            }
             
             // 모든 페이지 래퍼에 영역 캡쳐 박스를 동기화
             if (typeof applyRegionBoxToAllPages === 'function') {
@@ -2678,32 +2811,43 @@
             });
         }
 
-        // --- 페이지 썸네일 기능 ---
-        let _thumbnailsRendered = false;
+        // --- 페이지 썸네일 기능 (Pages 패널 표시 시점에만 뷰포트 가시 영역을 지연 렌더링) ---
         async function renderThumbnails() {
             if (!pdfDoc || _thumbnailsRendered) return;
             _thumbnailsRendered = true;
 
             const container = document.getElementById('pages-container');
+            const pagesPanel = document.getElementById('pages-panel');
+            if (!container) return;
             container.innerHTML = '';
 
+            if (_thumbnailObserver) {
+                _thumbnailObserver.disconnect();
+                _thumbnailObserver = null;
+            }
+
             const THUMB_WIDTH = 180; // 썸네일 너비(px)
+            const docRef = pdfDoc;
+            const frag = document.createDocumentFragment();
 
-            for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-                const page = await pdfDoc.getPage(pageNum);
-                const unscaledViewport = page.getViewport({ scale: 1.0 });
-                const thumbScale = THUMB_WIDTH / unscaledViewport.width;
-                const viewport = page.getViewport({ scale: thumbScale });
-
+            // 1. 가벼운 썸네일 플레이스홀더 일괄 생성
+            for (let pageNum = 1; pageNum <= docRef.numPages; pageNum++) {
                 const item = document.createElement('div');
                 item.className = 'thumbnail-item';
                 item.dataset.page = pageNum;
                 if (pageNum === 1) item.classList.add('active');
 
                 const canvas = document.createElement('canvas');
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-                const ctx = canvas.getContext('2d');
+                // 대략적 비율의 초기 플레이스홀더 높이 (실제 렌더링 시 정확한 비율로 갱신)
+                const pageMeta = _pageDataList[pageNum - 1];
+                if (pageMeta && pageMeta.targetViewport && pageMeta.targetViewport.width > 0) {
+                    const ratio = pageMeta.targetViewport.height / pageMeta.targetViewport.width;
+                    canvas.width = THUMB_WIDTH;
+                    canvas.height = Math.max(60, Math.round(THUMB_WIDTH * ratio));
+                } else {
+                    canvas.width = THUMB_WIDTH;
+                    canvas.height = 240;
+                }
                 item.appendChild(canvas);
 
                 const label = document.createElement('div');
@@ -2722,14 +2866,67 @@
                     showViewerContextMenu(e.pageX, e.pageY, false, pageNum, `Page ${pageNum} Bookmark`);
                 };
 
-                container.appendChild(item);
+                frag.appendChild(item);
+            }
+            container.appendChild(frag);
 
-                // 비동기 렌더링 (화면을 블로킹하지 않도록)
-                page.render({ canvasContext: ctx, viewport }).promise.then(() => {
-                    page.cleanup();
-                }).catch(err => {
-                    console.warn(`Thumbnail render failed for page ${pageNum}:`, err);
-                });
+            // 2. 가시 영역의 썸네일만 순차 큐(최대 1개씩)로 렌더링하여 PDF.js 워커 독점 방지
+            const renderedThumbs = new Set();
+            const thumbQueue = [];
+            let isDrainingThumbQueue = false;
+
+            const drainThumbQueue = async () => {
+                if (isDrainingThumbQueue) return;
+                isDrainingThumbQueue = true;
+                try {
+                    while (thumbQueue.length > 0) {
+                        if (pdfDoc !== docRef) break;
+                        const item = thumbQueue.shift();
+                        const pageNum = parseInt(item.dataset.page, 10);
+                        if (renderedThumbs.has(pageNum)) continue;
+                        renderedThumbs.add(pageNum);
+
+                        try {
+                            const page = await getCachedPage(pageNum);
+                            if (!page || pdfDoc !== docRef) continue;
+                            const unscaledViewport = page.getViewport({ scale: 1.0 });
+                            const thumbScale = THUMB_WIDTH / unscaledViewport.width;
+                            const viewport = page.getViewport({ scale: thumbScale });
+
+                            const canvas = item.querySelector('canvas');
+                            if (!canvas) continue;
+                            canvas.width = viewport.width;
+                            canvas.height = viewport.height;
+                            const ctx = canvas.getContext('2d');
+                            await page.render({ canvasContext: ctx, viewport }).promise;
+                        } catch (err) {
+                            console.warn(`Thumbnail render failed for page ${pageNum}:`, err);
+                        }
+                    }
+                } finally {
+                    isDrainingThumbQueue = false;
+                }
+            };
+
+            if (typeof IntersectionObserver !== 'undefined') {
+                _thumbnailObserver = new IntersectionObserver((entries) => {
+                    for (const entry of entries) {
+                        if (entry.isIntersecting) {
+                            const el = entry.target;
+                            const pNum = parseInt(el.dataset.page, 10);
+                            if (!renderedThumbs.has(pNum)) {
+                                thumbQueue.push(el);
+                            }
+                            _thumbnailObserver?.unobserve(el);
+                        }
+                    }
+                    drainThumbQueue();
+                }, { root: pagesPanel || null, rootMargin: '200px 0px' });
+
+                container.querySelectorAll('.thumbnail-item').forEach(el => _thumbnailObserver.observe(el));
+            } else {
+                container.querySelectorAll('.thumbnail-item').forEach(el => thumbQueue.push(el));
+                drainThumbQueue();
             }
         }
 
@@ -2761,102 +2958,321 @@
             }, { passive: true });
         }
 
-        // --- 검색 기능 ---
-        function performSearch(query, shouldScroll = false) {
+        // --- 검색 기능 (전체 페이지 병렬 캐시 추출 + 검색 중 상태 표시) ---
+        function setSearchUiState(state, detail = {}) {
+            const bar = document.getElementById('search-bar');
+            const statusEl = document.getElementById('search-status');
+            const fillEl = document.getElementById('search-progress-fill');
+            const prevBtn = document.getElementById('search-prev');
+            const nextBtn = document.getElementById('search-next');
+            if (!statusEl) return;
+
+            statusEl.classList.remove('searching', 'no-results');
+
+            if (state === 'searching') {
+                if (bar) bar.classList.add('is-searching');
+                statusEl.classList.add('searching');
+                if (prevBtn) prevBtn.disabled = true;
+                if (nextBtn) nextBtn.disabled = true;
+
+                const done = detail.done;
+                const total = detail.total;
+                const label = (typeof done === 'number' && typeof total === 'number' && total > 0)
+                    ? `Searching (${done}/${total})...`
+                    : 'Searching...';
+
+                statusEl.innerHTML = `<span class="search-spinner"></span><span>${label}</span>`;
+                if (fillEl) {
+                    if (typeof done === 'number' && typeof total === 'number' && total > 0) {
+                        fillEl.classList.remove('indeterminate');
+                        fillEl.style.width = `${Math.max(8, Math.round((done / total) * 100))}%`;
+                    } else {
+                        fillEl.classList.add('indeterminate');
+                        fillEl.style.width = '';
+                    }
+                }
+            } else if (state === 'found') {
+                if (bar) bar.classList.remove('is-searching');
+                if (prevBtn) prevBtn.disabled = false;
+                if (nextBtn) nextBtn.disabled = false;
+                statusEl.textContent = `${detail.current}/${detail.total}`;
+            } else if (state === 'no-results') {
+                if (bar) bar.classList.remove('is-searching');
+                if (prevBtn) prevBtn.disabled = true;
+                if (nextBtn) nextBtn.disabled = true;
+                statusEl.classList.add('no-results');
+                statusEl.textContent = 'No matches (0/0)';
+            } else {
+                if (bar) bar.classList.remove('is-searching');
+                if (prevBtn) prevBtn.disabled = false;
+                if (nextBtn) nextBtn.disabled = false;
+                statusEl.textContent = '';
+            }
+        }
+
+        function nextFrame() {
+            return new Promise(resolve => requestAnimationFrame(() => resolve()));
+        }
+
+        // 모든 페이지 텍스트를 캔버스 렌더링과 무관하게 배치 병렬 추출 (캐시 재사용)
+        async function ensureAllPageTextExtracted(token, onProgress) {
+            if (!pdfDoc) return false;
+            const totalPages = pdfDoc.numPages;
+            const missingPages = [];
+            for (let p = 1; p <= totalPages; p++) {
+                if (!_pageTextCache.has(p)) missingPages.push(p);
+            }
+            if (missingPages.length === 0) return true;
+
+            let extractedCount = totalPages - missingPages.length;
+            const BATCH_SIZE = 6;
+            for (let i = 0; i < missingPages.length; i += BATCH_SIZE) {
+                if (token !== _searchToken) return false;
+                const batch = missingPages.slice(i, i + BATCH_SIZE);
+                await Promise.all(batch.map(p => extractPageTextData(p).catch(err => {
+                    console.warn(`Text extraction failed for page ${p}:`, err);
+                    return null;
+                })));
+                if (token !== _searchToken) return false;
+                extractedCount += batch.length;
+                if (onProgress) onProgress(extractedCount, totalPages);
+                // UI가 진행률을 페인트할 수 있도록 프레임 양보
+                await nextFrame();
+            }
+            return token === _searchToken;
+        }
+
+        // 매칭 구간 [matchStart, matchEnd) 에 해당하는 itemRanges 인덱스 찾기 (이진 탐색)
+        function findFirstOverlappingRangeIndex(itemRanges, matchStart) {
+            let lo = 0;
+            let hi = itemRanges.length - 1;
+            let ans = itemRanges.length;
+            while (lo <= hi) {
+                const mid = (lo + hi) >> 1;
+                if (itemRanges[mid].end > matchStart) {
+                    ans = mid;
+                    hi = mid - 1;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            return ans;
+        }
+
+        function computeItemMatchViewRect(item, localStart, localEnd, viewport) {
+            const tx = item.transform;
+            if (!tx) return null;
+            const strLen = item.str ? item.str.length : 0;
+            let x = tx[4];
+            const y = tx[5];
+            let w = item.width || 0;
+            const h = item.height || Math.hypot(tx[2], tx[3]) || Math.abs(tx[3]) || 12;
+
+            // 수평 텍스트인 경우 매칭된 부분 문자열 위치로 X 범위 보간
+            if (strLen > 0 && w > 0 && Math.abs(tx[1]) < 0.001 && Math.abs(tx[2]) < 0.001) {
+                const startFrac = Math.max(0, Math.min(1, localStart / strLen));
+                const endFrac = Math.max(startFrac, Math.min(1, localEnd / strLen));
+                x = x + startFrac * w;
+                w = Math.max(2, (endFrac - startFrac) * w);
+            }
+
+            const viewRect = viewport.convertToViewportRectangle([x, y, x + w, y + h]);
+            const minX = Math.min(viewRect[0], viewRect[2]);
+            const maxX = Math.max(viewRect[0], viewRect[2]);
+            const minY = Math.min(viewRect[1], viewRect[3]);
+            const maxY = Math.max(viewRect[1], viewRect[3]);
+            return { minX, minY, width: Math.max(2, maxX - minX), height: Math.max(4, maxY - minY) };
+        }
+
+        async function performSearch(query, shouldScroll = false) {
+            const token = ++_searchToken;
             const prevIndex = currentSearchIndex;
+            const trimmedQuery = (query || '').trim();
 
             // 기존 하이라이트 제거
             document.querySelectorAll('.highlight').forEach(el => el.remove());
             searchResults = [];
             currentSearchIndex = -1;
+            _lastCompletedSearchQuery = '';
             const resultsContainer = document.getElementById('search-results');
             resultsContainer.innerHTML = '';
             resultsContainer.classList.remove('has-results');
-            document.getElementById('search-status').textContent = '';
 
-            if (!query) return;
+            if (!trimmedQuery || !pdfDoc) {
+                _isSearching = false;
+                setSearchUiState('idle');
+                return;
+            }
 
-            const normalizedQuery = query.toLowerCase();
+            _isSearching = true;
+            const totalPages = pdfDoc.numPages;
+            const uncachedCount = totalPages - _pageTextCache.size;
+            setSearchUiState('searching', uncachedCount > 0 ? { done: _pageTextCache.size, total: totalPages } : {});
 
-            pageTextContents.forEach(pageData => {
-                const { pageNum, viewport, items } = pageData;
-                const pageEl = document.getElementById(`page-${pageNum}`);
-                if (!pageEl) return;
+            // "Searching..." 스피너와 프로그레스 바가 즉시 화면에 그려지도록 1프레임 양보
+            await nextFrame();
+            if (token !== _searchToken) return;
 
-                items.forEach(item => {
-                    const text = item.str;
-                    if (!text) return;
+            try {
+                // 1단계: 아직 텍스트가 추출되지 않은 페이지들을 캔버스 렌더링 없이 병렬 추출
+                if (uncachedCount > 0) {
+                    const ok = await ensureAllPageTextExtracted(token, (done, total) => {
+                        setSearchUiState('searching', { done, total });
+                    });
+                    if (!ok || token !== _searchToken) return;
+                }
 
-                    if (text.toLowerCase().includes(normalizedQuery)) {
-                        // 매칭된 텍스트의 좌표 계산 (단순화된 방식: 전체 아이템 하이라이트)
-                        const tx = item.transform;
-                        if (!tx) return;
+                // 2단계: 전체 페이지 캐시에서 빠르게 매칭 및 DocumentFragment로 일괄 DOM 생성
+                const normalizedQuery = trimmedQuery.toLowerCase();
+                const queryLen = normalizedQuery.length;
+                const MAX_LIST_ITEMS = 500;
+                const listFrag = document.createDocumentFragment();
+                let listItemCount = 0;
 
-                        const x = tx[4];
-                        const y = tx[5];
-                        const w = item.width;
-                        const h = item.height || tx[3]; // 높이 근사값
+                for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+                    if (token !== _searchToken) return;
 
-                        const rect = [x, y, x + w, y + h]; 
-                        const viewRect = viewport.convertToViewportRectangle(rect);
-                        
-                        const minX = Math.min(viewRect[0], viewRect[2]);
-                        const maxX = Math.max(viewRect[0], viewRect[2]);
-                        const minY = Math.min(viewRect[1], viewRect[3]);
-                        const maxY = Math.max(viewRect[1], viewRect[3]);
+                    const textEntry = _pageTextCache.get(pageNum);
+                    const pageMeta = _pageDataList[pageNum - 1];
+                    const pageEl = pageMeta?.pageWrapper || document.getElementById(`page-${pageNum}`);
+                    const viewport = pageMeta?.targetViewport || pageMeta?.viewport;
+                    if (!textEntry || !pageEl || !viewport || !textEntry.fullTextLower) continue;
+
+                    const { fullText, fullTextLower, itemRanges } = textEntry;
+                    let searchPos = 0;
+                    let pageFrag = null;
+
+                    while (searchPos <= fullTextLower.length - queryLen) {
+                        const matchStart = fullTextLower.indexOf(normalizedQuery, searchPos);
+                        if (matchStart === -1) break;
+                        const matchEnd = matchStart + queryLen;
+                        searchPos = matchStart + Math.max(1, queryLen);
+
+                        // 매칭 범위에 겹치는 텍스트 아이템들의 좌표 결합
+                        let rIdx = findFirstOverlappingRangeIndex(itemRanges, matchStart);
+                        let combinedRect = null;
+                        while (rIdx < itemRanges.length && itemRanges[rIdx].start < matchEnd) {
+                            const r = itemRanges[rIdx];
+                            const localStart = Math.max(0, matchStart - r.start);
+                            const localEnd = Math.min(r.end - r.start, matchEnd - r.start);
+                            const rect = computeItemMatchViewRect(r.item, localStart, localEnd, viewport);
+                            if (rect) {
+                                if (!combinedRect) {
+                                    combinedRect = { ...rect };
+                                } else {
+                                    // 같은 줄의 인접 스팬이면 하나의 박스로 병합
+                                    const sameLine = Math.abs(rect.minY - combinedRect.minY) <= Math.max(rect.height, combinedRect.height) * 0.7;
+                                    if (sameLine) {
+                                        const right = Math.max(combinedRect.minX + combinedRect.width, rect.minX + rect.width);
+                                        const bottom = Math.max(combinedRect.minY + combinedRect.height, rect.minY + rect.height);
+                                        combinedRect.minX = Math.min(combinedRect.minX, rect.minX);
+                                        combinedRect.minY = Math.min(combinedRect.minY, rect.minY);
+                                        combinedRect.width = right - combinedRect.minX;
+                                        combinedRect.height = bottom - combinedRect.minY;
+                                    }
+                                }
+                            }
+                            rIdx++;
+                        }
+
+                        if (!combinedRect) continue;
 
                         const div = document.createElement('div');
                         div.className = 'highlight';
-                        div.style.left = `${minX}px`;
-                        div.style.top = `${minY}px`;
-                        div.style.width = `${maxX - minX}px`;
-                        div.style.height = `${maxY - minY}px`;
-                        
-                        pageEl.appendChild(div);
-                        searchResults.push(div);
+                        div.style.left = `${combinedRect.minX}px`;
+                        div.style.top = `${combinedRect.minY}px`;
+                        div.style.width = `${combinedRect.width}px`;
+                        div.style.height = `${combinedRect.height}px`;
 
-                        // 결과 리스트 아이템 생성
-                        const listItem = document.createElement('div');
-                        listItem.className = 'search-result-item';
-                        listItem.textContent = `P.${pageNum}: ${text}`;
-                        listItem.title = text; // 툴팁으로 전체 텍스트 표시
-                        listItem.onclick = () => {
-                            const idx = searchResults.indexOf(div);
-                            if (idx !== -1) {
-                                currentSearchIndex = idx;
+                        if (!pageFrag) pageFrag = document.createDocumentFragment();
+                        pageFrag.appendChild(div);
+
+                        const matchIndex = searchResults.length;
+                        searchResults.push({ el: div, pageNum });
+
+                        if (listItemCount < MAX_LIST_ITEMS) {
+                            const snippetStart = Math.max(0, matchStart - 18);
+                            const snippetEnd = Math.min(fullText.length, matchEnd + 36);
+                            const prefix = snippetStart > 0 ? '…' : '';
+                            const suffix = snippetEnd < fullText.length ? '…' : '';
+                            const snippet = `${prefix}${fullText.slice(snippetStart, snippetEnd).replace(/\s+/g, ' ').trim()}${suffix}`;
+
+                            const listItem = document.createElement('div');
+                            listItem.className = 'search-result-item';
+                            listItem.textContent = `P.${pageNum}: ${snippet}`;
+                            listItem.title = snippet;
+                            listItem.onclick = () => {
+                                currentSearchIndex = matchIndex;
                                 updateSearchFocus(true);
-                            }
-                        };
-                        resultsContainer.appendChild(listItem);
+                            };
+                            listFrag.appendChild(listItem);
+                            listItemCount++;
+                        }
                     }
-                });
-            });
 
-            if (searchResults.length > 0) {
-                resultsContainer.classList.add('has-results');
-                if (prevIndex >= 0 && prevIndex < searchResults.length) {
-                    currentSearchIndex = prevIndex;
-                } else {
-                    currentSearchIndex = 0;
+                    if (pageFrag) {
+                        pageEl.appendChild(pageFrag);
+                    }
+
+                    // 대용량 문서에서 메인 스레드 블로킹 방지
+                    if (pageNum % 25 === 0) {
+                        setSearchUiState('searching', { done: pageNum, total: totalPages });
+                        await nextFrame();
+                        if (token !== _searchToken) return;
+                    }
                 }
-                updateSearchFocus(shouldScroll);
-            } else {
-                document.getElementById('search-status').textContent = '0/0';
+
+                if (token !== _searchToken) return;
+
+                if (searchResults.length > MAX_LIST_ITEMS) {
+                    const moreNote = document.createElement('div');
+                    moreNote.className = 'search-result-item';
+                    moreNote.style.color = '#64748b';
+                    moreNote.style.fontStyle = 'italic';
+                    moreNote.style.cursor = 'default';
+                    moreNote.textContent = `Showing first ${MAX_LIST_ITEMS} of ${searchResults.length} matches (use ▲/▼ to navigate all)`;
+                    listFrag.appendChild(moreNote);
+                }
+
+                resultsContainer.appendChild(listFrag);
+                _isSearching = false;
+                _lastCompletedSearchQuery = trimmedQuery;
+
+                if (searchResults.length > 0) {
+                    resultsContainer.classList.add('has-results');
+                    if (prevIndex >= 0 && prevIndex < searchResults.length) {
+                        currentSearchIndex = prevIndex;
+                    } else {
+                        currentSearchIndex = 0;
+                    }
+                    updateSearchFocus(shouldScroll);
+                } else {
+                    setSearchUiState('no-results');
+                }
+            } catch (err) {
+                if (token === _searchToken) {
+                    console.error('Search error:', err);
+                    _isSearching = false;
+                    setSearchUiState('no-results');
+                }
             }
         }
 
         function updateSearchFocus(shouldScroll = true) {
             if (currentSearchIndex < 0 || searchResults.length === 0) return;
-            
+
             // 이전 포커스 해제
             document.querySelectorAll('.highlight.selected').forEach(el => el.classList.remove('selected'));
             document.querySelectorAll('.search-result-item.active').forEach(el => el.classList.remove('active'));
-            
-            const el = searchResults[currentSearchIndex];
+
+            const match = searchResults[currentSearchIndex];
+            const el = match?.el;
             if (el) {
                 el.classList.add('selected');
                 if (shouldScroll) {
-                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    el.scrollIntoView({ behavior: 'auto', block: 'center' });
+                    // 이동한 페이지가 아직 미렌더링 상태라면 즉시 렌더링 트리거
+                    renderVisiblePages();
                 }
             }
 
@@ -2869,8 +3285,8 @@
                     listItems[currentSearchIndex].scrollIntoView({ behavior: 'auto', block: 'nearest' });
                 }
             }
-            
-            document.getElementById('search-status').textContent = `${currentSearchIndex + 1}/${searchResults.length}`;
+
+            setSearchUiState('found', { current: currentSearchIndex + 1, total: searchResults.length });
         }
 
         // --- 페이지 표시 및 이동 ---
@@ -3474,6 +3890,9 @@
                     if (selectedBookmarkIndex === null && customBookmarks.length > 0) {
                         selectBookmark(0, false);
                     }
+                } else if (tab.dataset.tab === 'pages') {
+                    currentFocusArea = 'viewer';
+                    renderThumbnails();
                 } else {
                     currentFocusArea = 'viewer';
                 }
@@ -3485,8 +3904,13 @@
             // 토글 시 width 초기화 방지 또는 설정
             if (!sidebar.classList.contains('open')) {
                 sidebar.style.width = '0';
-            } else if (sidebar.style.width === '0px' || !sidebar.style.width) {
-                sidebar.style.width = '260px';
+            } else {
+                if (sidebar.style.width === '0px' || !sidebar.style.width) {
+                    sidebar.style.width = '260px';
+                }
+                if (document.getElementById('pages-panel')?.classList.contains('active')) {
+                    renderThumbnails();
+                }
             }
         };
         
@@ -3494,6 +3918,9 @@
         document.getElementById('sidebar-toggle-btn').onclick = window.toggleSidebar;
 
         window.closeSearch = () => {
+            _searchToken++;
+            _isSearching = false;
+            setSearchUiState('idle');
             searchBar.classList.remove('visible');
             document.querySelectorAll('.highlight').forEach(el => (/** @type {HTMLElement} */ (el)).style.display = 'none');
         };
@@ -3560,6 +3987,9 @@
                 e.preventDefault();
                 searchBar.classList.add('visible');
                 document.querySelectorAll('.highlight').forEach(el => (/** @type {HTMLElement} */ (el)).style.display = 'block');
+                if (!_isSearching && searchResults.length > 0 && currentSearchIndex >= 0) {
+                    setSearchUiState('found', { current: currentSearchIndex + 1, total: searchResults.length });
+                }
                 searchInput.focus();
                 searchInput.select();
             }
@@ -3850,7 +4280,28 @@
         searchInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
-                performSearch(searchInput.value, true);
+                const currentQuery = searchInput.value.trim();
+                if (!currentQuery) {
+                    performSearch('', false);
+                    return;
+                }
+                // 동일 검색어 결과가 이미 있으면 Enter / Shift+Enter로 다음/이전 결과 이동
+                if (!_isSearching && currentQuery === _lastCompletedSearchQuery && searchResults.length > 0) {
+                    if (e.shiftKey) {
+                        currentSearchIndex = (currentSearchIndex - 1 + searchResults.length) % searchResults.length;
+                    } else {
+                        currentSearchIndex = (currentSearchIndex + 1) % searchResults.length;
+                    }
+                    updateSearchFocus(true);
+                } else {
+                    performSearch(currentQuery, true);
+                }
+            }
+        });
+
+        searchInput.addEventListener('input', () => {
+            if (!searchInput.value.trim()) {
+                performSearch('', false);
             }
         });
 

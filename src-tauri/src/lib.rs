@@ -298,7 +298,13 @@ pub struct TextFileContent {
 }
 
 #[tauri::command]
-fn read_text_file_content(path: String, encoding: Option<String>) -> Result<TextFileContent, String> {
+async fn read_text_file_content(path: String, encoding: Option<String>) -> Result<TextFileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || read_text_file_content_sync(path, encoding))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn read_text_file_content_sync(path: String, encoding: Option<String>) -> Result<TextFileContent, String> {
     let bytes = fs::read(&path).map_err(|e| format!("Failed to read file: {}", e))?;
 
     // If explicit encoding is requested
@@ -370,7 +376,13 @@ fn read_text_file_content(path: String, encoding: Option<String>) -> Result<Text
 }
 
 #[tauri::command]
-fn save_text_file_content(path: String, content: String, encoding: Option<String>) -> Result<(), String> {
+async fn save_text_file_content(path: String, content: String, encoding: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_text_file_content_sync(path, content, encoding))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn save_text_file_content_sync(path: String, content: String, encoding: Option<String>) -> Result<(), String> {
     let enc_str = encoding.as_deref().unwrap_or("UTF-8").trim();
 
     let bytes_to_write: Vec<u8> = if enc_str.eq_ignore_ascii_case("UTF-8 with BOM") || enc_str.eq_ignore_ascii_case("utf-8-bom") {
@@ -389,7 +401,22 @@ fn save_text_file_content(path: String, content: String, encoding: Option<String
 
 // 압축 명령어
 #[tauri::command]
-fn compress_files(
+async fn compress_files(
+    window: Window,
+    paths: Vec<String>,
+    target_zip_path: String,
+    method: Option<String>,
+    password: Option<String>,
+    encryption_mode: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        compress_files_sync(window, paths, target_zip_path, method, password, encryption_mode)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn compress_files_sync(
     window: Window,
     paths: Vec<String>,
     target_zip_path: String,
@@ -525,7 +552,17 @@ fn compress_files(
 
 // 해제 명령어
 #[tauri::command]
-fn extract_zip(
+async fn extract_zip(
+    zip_path: String,
+    target_dir: String,
+    password: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || extract_zip_sync(zip_path, target_dir, password))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn extract_zip_sync(
     zip_path: String,
     target_dir: String,
     password: Option<String>,
@@ -572,7 +609,13 @@ fn extract_zip(
 
 // ZIP 파일 내용 목록 조회 명령어
 #[tauri::command]
-fn list_zip_contents(zip_path: String, password: Option<String>) -> Result<Vec<ZipEntry>, String> {
+async fn list_zip_contents(zip_path: String, password: Option<String>) -> Result<Vec<ZipEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_zip_contents_sync(zip_path, password))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn list_zip_contents_sync(zip_path: String, password: Option<String>) -> Result<Vec<ZipEntry>, String> {
     let file = File::open(&zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
 
@@ -621,7 +664,22 @@ fn list_zip_contents(zip_path: String, password: Option<String>) -> Result<Vec<Z
 
 // 선택된 ZIP 파일 내용 압축 해제 명령어
 #[tauri::command]
-fn extract_zip_files(
+async fn extract_zip_files(
+    window: Window,
+    zip_path: String,
+    files: Option<Vec<String>>,
+    target_dir: String,
+    overwrite: bool,
+    password: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        extract_zip_files_sync(window, zip_path, files, target_dir, overwrite, password)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn extract_zip_files_sync(
     window: Window,
     zip_path: String,
     files: Option<Vec<String>>,
@@ -787,40 +845,80 @@ fn extract_zip_files(
 }
 
 #[tauri::command]
-fn open_file(path: String) -> Result<(), String> {
-    open::that(path).map_err(|e| e.to_string())
+async fn open_file(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open::that(path).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // 휴지통으로 이동 명령어
 #[tauri::command]
-fn delete_to_trash(paths: Vec<String>) -> Result<(), String> {
-    trash::delete_all(&paths).map_err(|e| e.to_string())
+async fn delete_to_trash(paths: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || trash::delete_all(&paths).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn get_available_drives() -> Vec<String> {
-    let disks = Disks::new_with_refreshed_list();
-    let mut drives: Vec<String> = disks
-        .iter()
-        .map(|disk| disk.mount_point().to_string_lossy().to_string())
-        .collect();
+async fn get_available_drives() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let disks = Disks::new_with_refreshed_list();
+        let mut drives: Vec<String> = disks
+            .iter()
+            .map(|disk| disk.mount_point().to_string_lossy().to_string())
+            .collect();
 
-    for key in [
-        "OneDrive",
-        "OneDriveConsumer",
-        "OneDriveCommercial",
-        "Google Drive",
-        "Dropbox",
-    ]
-    .iter()
-    {
-        if let Ok(path) = std::env::var(key) {
-            if !drives.contains(&path) {
-                drives.push(path);
+        for key in [
+            "OneDrive",
+            "OneDriveConsumer",
+            "OneDriveCommercial",
+            "Google Drive",
+            "Dropbox",
+        ]
+        .iter()
+        {
+            if let Ok(path) = std::env::var(key) {
+                if !drives.contains(&path) {
+                    drives.push(path);
+                }
             }
         }
-    }
-    drives
+        drives
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[derive(serde::Serialize)]
+struct SubDirectoryEntry {
+    name: String,
+    path: String,
+}
+
+/// 폴더 트리 전용 경량 하위 디렉터리 조회 (파일 제외, 개별 stat/metadata 호출 생략)
+#[tauri::command]
+async fn read_subdirectories(path: String) -> Result<Vec<SubDirectoryEntry>, String> {
+    let path_buf = PathBuf::from(&path);
+    let entries = tauri::async_runtime::spawn_blocking(move || {
+        let mut result = Vec::new();
+        if let Ok(read_dir) = fs::read_dir(&path_buf) {
+            for entry in read_dir.filter_map(|e| e.ok()) {
+                if let Ok(ft) = entry.file_type() {
+                    if ft.is_dir() {
+                        result.push(SubDirectoryEntry {
+                            name: entry.file_name().to_string_lossy().to_string(),
+                            path: entry.path().to_string_lossy().to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -1009,7 +1107,13 @@ fn get_files_from_clipboard() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn open_in_explorer(path: String) -> Result<(), String> {
+async fn open_in_explorer(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_in_explorer_sync(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn open_in_explorer_sync(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -1123,13 +1227,17 @@ fn open_in_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_license_info(app: tauri::AppHandle) -> license::LicenseInfo {
-    license::get_license_status(&app)
+async fn get_license_info(app: tauri::AppHandle) -> Result<license::LicenseInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || license::get_license_status(&app))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn activate_license(app: tauri::AppHandle, email: String, code: String) -> Result<license::LicenseInfo, String> {
-    license::activate(&app, &email, &code)
+async fn activate_license(app: tauri::AppHandle, email: String, code: String) -> Result<license::LicenseInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || license::activate(&app, &email, &code))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1675,10 +1783,12 @@ fn focus_webview_window(win: &tauri::WebviewWindow) {
 }
 
 /// Tray 상주 중 PDF를 즉시 열 수 있도록 백그라운드에서 숨겨진 PDF 뷰어 윈도우 1개를 미리 예열(Pre-warm)합니다.
-fn prewarm_pdf_viewer(app: AppHandle) {
+fn prewarm_pdf_viewer_with_delay(app: AppHandle, delay_ms: u64) {
     std::thread::spawn(move || {
-        // 기존 창 생성/렌더링과 경합하지 않도록 짧게 대기
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        // 기존 창 생성/초기 렌더링과 경합하지 않도록 지정 시간 대기
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
 
         if let Ok(guard) = standby_pdf_window_slot().lock() {
             if let Some(ref existing_label) = *guard {
@@ -1709,6 +1819,10 @@ fn prewarm_pdf_viewer(app: AppHandle) {
             }
         }
     });
+}
+
+fn prewarm_pdf_viewer(app: AppHandle) {
+    prewarm_pdf_viewer_with_delay(app, 400);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2014,6 +2128,12 @@ fn open_pdf_viewer(app: &AppHandle, pdf_path: &str, pdf_title: Option<&str>) {
     });
 }
 
+/// 프론트엔드 탐색기에서도 예열된(Pre-warmed) PDF 뷰어 윈도우를 재사용할 수 있도록 노출한 커맨드
+#[tauri::command]
+fn open_pdf_viewer_window(app: AppHandle, pdf_path: String, title: Option<String>) {
+    open_pdf_viewer(&app, &pdf_path, title.as_deref());
+}
+
 fn sanitize_window_label(s: &str) -> String {
     s.chars()
         .map(|c| {
@@ -2236,6 +2356,25 @@ fn register_windows_file_associations() {
     ];
 
     let open_cmd = format!("\"{}\" \"%1\"", current_exe);
+    const ASSOC_VERSION: &str = "1";
+
+    // 이미 동일한 실행 경로와 버전으로 등록되어 있으면 90여 개 레지스트리 재기록을 생략
+    let already_registered = classes
+        .open_subkey("Applications\\mhzipy.exe\\shell\\open\\command")
+        .ok()
+        .and_then(|k| k.get_value::<String, _>("").ok())
+        .map(|v| v == open_cmd)
+        .unwrap_or(false)
+        && classes
+            .open_subkey("MHZipy.AssocFile")
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("AssocVersion").ok())
+            .map(|v| v == ASSOC_VERSION)
+            .unwrap_or(false);
+
+    if already_registered {
+        return;
+    }
 
     // 1. Applications\mhzipy.exe 등록
     if let Ok((app_key, _)) = classes.create_subkey("Applications\\mhzipy.exe") {
@@ -2271,6 +2410,11 @@ fn register_windows_file_associations() {
             let _ = progids_key.set_value("MHZipy.AssocFile", &"");
         }
     }
+
+    // 모든 키 등록 완료 후 버전 마커 기록
+    if let Ok((prog_key, _)) = classes.create_subkey("MHZipy.AssocFile") {
+        let _ = prog_key.set_value("AssocVersion", &ASSOC_VERSION);
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2278,89 +2422,113 @@ fn register_windows_file_associations() {}
 
 /// PDF 문서에서 특정 페이지만 추출하여 새 PDF 파일로 저장
 #[tauri::command]
-fn extract_pdf_pages(input_path: String, output_path: String, pages: Vec<u32>) -> Result<String, String> {
-    if pages.is_empty() {
-        return Err("추출할 페이지가 지정되지 않았습니다.".to_string());
-    }
-
-    let mut doc = lopdf::Document::load(&input_path)
-        .map_err(|e| format!("PDF 문서를 읽을 수 없습니다: {}", e))?;
-
-    let all_pages = doc.get_pages();
-    let total_pages = all_pages.len() as u32;
-
-    for &p in &pages {
-        if p == 0 || p > total_pages {
-            return Err(format!("유효하지 않은 페이지 번호입니다: {} (총 {}페이지)", p, total_pages));
+async fn extract_pdf_pages(input_path: String, output_path: String, pages: Vec<u32>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if pages.is_empty() {
+            return Err("추출할 페이지가 지정되지 않았습니다.".to_string());
         }
-    }
 
-    let pages_to_delete: Vec<u32> = all_pages
-        .keys()
-        .filter(|p| !pages.contains(p))
-        .cloned()
-        .collect();
+        let mut doc = lopdf::Document::load(&input_path)
+            .map_err(|e| format!("PDF 문서를 읽을 수 없습니다: {}", e))?;
 
-    doc.delete_pages(&pages_to_delete);
-    doc.save(&output_path)
-        .map_err(|e| format!("새 PDF 파일 저장에 실패했습니다: {}", e))?;
+        let all_pages = doc.get_pages();
+        let total_pages = all_pages.len() as u32;
 
-    Ok(format!("{}개 페이지가 성공적으로 추출되어 저장되었습니다.", pages.len()))
+        for &p in &pages {
+            if p == 0 || p > total_pages {
+                return Err(format!("유효하지 않은 페이지 번호입니다: {} (총 {}페이지)", p, total_pages));
+            }
+        }
+
+        let pages_to_delete: Vec<u32> = all_pages
+            .keys()
+            .filter(|p| !pages.contains(p))
+            .cloned()
+            .collect();
+
+        doc.delete_pages(&pages_to_delete);
+        doc.save(&output_path)
+            .map_err(|e| format!("새 PDF 파일 저장에 실패했습니다: {}", e))?;
+
+        Ok(format!("{}개 페이지가 성공적으로 추출되어 저장되었습니다.", pages.len()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// PDF 문서를 AES-256으로 암호화하여 저장
 #[tauri::command]
-fn encrypt_pdf_file(input_path: String, output_path: String, password: String) -> Result<String, String> {
-    if password.is_empty() {
-        return Err("암호를 입력해 주세요.".to_string());
-    }
+async fn encrypt_pdf_file(input_path: String, output_path: String, password: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if password.is_empty() {
+            return Err("암호를 입력해 주세요.".to_string());
+        }
 
-    pdf_encrypt::encrypt_pdf(&input_path, &output_path, &password)
-        .map_err(|e| format!("PDF 암호화에 실패했습니다: {}", e))?;
+        pdf_encrypt::encrypt_pdf(&input_path, &output_path, &password)
+            .map_err(|e| format!("PDF 암호화에 실패했습니다: {}", e))?;
 
-    Ok("PDF 파일이 암호화되어 성공적으로 저장되었습니다.".to_string())
+        Ok("PDF 파일이 암호화되어 성공적으로 저장되었습니다.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 암호화된 PDF 문서의 암호를 해제하여 무암호 PDF로 저장
 #[tauri::command]
-fn decrypt_pdf_file(input_path: String, output_path: String, password: String) -> Result<String, String> {
-    pdf_encrypt::decrypt_pdf(&input_path, &output_path, &password)
-        .map_err(|e| format!("PDF 암호 해제에 실패했습니다 (비밀번호 확인 필요): {}", e))?;
+async fn decrypt_pdf_file(input_path: String, output_path: String, password: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pdf_encrypt::decrypt_pdf(&input_path, &output_path, &password)
+            .map_err(|e| format!("PDF 암호 해제에 실패했습니다 (비밀번호 확인 필요): {}", e))?;
 
-    Ok("PDF 암호가 성공적으로 해제되어 저장되었습니다.".to_string())
+        Ok("PDF 암호가 성공적으로 해제되어 저장되었습니다.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// PDF 문서가 암호화되어 있는지 확인
 #[tauri::command]
-fn check_pdf_encrypted(file_path: String) -> Result<bool, String> {
-    match lopdf::Document::load(&file_path) {
-        Ok(doc) => Ok(doc.is_encrypted()),
-        Err(e) => {
-            let err_str = e.to_string().to_lowercase();
-            if err_str.contains("encrypt") || err_str.contains("password") {
-                Ok(true)
-            } else {
-                Err(format!("PDF 확인 실패: {}", e))
+async fn check_pdf_encrypted(file_path: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        match lopdf::Document::load(&file_path) {
+            Ok(doc) => Ok(doc.is_encrypted()),
+            Err(e) => {
+                let err_str = e.to_string().to_lowercase();
+                if err_str.contains("encrypt") || err_str.contains("password") {
+                    Ok(true)
+                } else {
+                    Err(format!("PDF 확인 실패: {}", e))
+                }
             }
         }
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 바이너리 데이터(PDF 바이트)를 지정된 경로에 파일로 저장
 #[tauri::command]
-fn save_pdf_bytes(output_path: String, data: Vec<u8>) -> Result<String, String> {
-    if data.is_empty() {
-        return Err("저장할 데이터가 비어 있습니다.".to_string());
-    }
-    std::fs::write(&output_path, &data)
-        .map_err(|e| format!("파일 저장 실패: {}", e))?;
-    Ok("파일이 성공적으로 저장되었습니다.".to_string())
+async fn save_pdf_bytes(output_path: String, data: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if data.is_empty() {
+            return Err("저장할 데이터가 비어 있습니다.".to_string());
+        }
+        std::fs::write(&output_path, &data)
+            .map_err(|e| format!("파일 저장 실패: {}", e))?;
+        Ok("파일이 성공적으로 저장되었습니다.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 바이너리 데이터(PDF 바이트 등)를 파일에서 읽기
 #[tauri::command]
-fn read_binary_file(path: String) -> Result<Vec<u8>, String> {
-    std::fs::read(&path).map_err(|e| format!("파일 읽기 실패 {}: {}", path, e))
+async fn read_binary_file(path: String) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::read(&path).map_err(|e| format!("파일 읽기 실패 {}: {}", path, e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -4141,7 +4309,13 @@ struct FileContentInspection {
 
 /// 확장자가 아닌 실제 파일 헤더(Magic Bytes) 및 바이트 내용을 분석하여 파일 종류를 판별합니다.
 #[tauri::command]
-fn inspect_file_content_kind(path: String) -> Result<FileContentInspection, String> {
+async fn inspect_file_content_kind(path: String) -> Result<FileContentInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_file_content_kind_sync(path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn inspect_file_content_kind_sync(path: String) -> Result<FileContentInspection, String> {
     let p = Path::new(&path);
     if !p.exists() {
         return Err(format!("File does not exist: {}", path));
@@ -4929,8 +5103,9 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             allow_single_instance_uipi();
 
+            // 레지스트리 파일 연결 등록은 백그라운드 스레드에서 비동기 처리하여 창 표시 지연 방지
             #[cfg(target_os = "windows")]
-            register_windows_file_associations();
+            std::thread::spawn(register_windows_file_associations);
 
             // CLI 인자 파싱 — 지원 파일 경로가 있으면 해당 전용 뷰어 모드로 진입
             let args: Vec<String> = std::env::args().collect();
@@ -4942,8 +5117,8 @@ pub fn run() {
                     open_cli_target_file(app.handle(), target);
                 }
             } else {
-                // Tray 상주 상태에서 탐색기로 PDF 더블클릭 시 즉시 열리도록 대기 윈도우 예열
-                prewarm_pdf_viewer(app.handle().clone());
+                // 초기 메인 창 로딩과 경합하지 않도록 2.5초 후 PDF 뷰어 대기 윈도우 예열
+                prewarm_pdf_viewer_with_delay(app.handle().clone(), 2500);
             }
 
             // 항상 메인 윈도우와 Tray를 설정 (최초 실행 시)
@@ -5147,6 +5322,7 @@ pub fn run() {
             delete_to_trash,
             get_available_drives,
             read_directory,
+            read_subdirectories,
             search_directory,
             copy_files_to_clipboard,
             open_in_explorer,
@@ -5175,6 +5351,7 @@ pub fn run() {
             read_binary_file,
             get_system_printers,
             open_printer_properties,
+            open_pdf_viewer_window,
             open_pdf_print_dialog,
             execute_webview_print,
             open_safe_web_folder_window,

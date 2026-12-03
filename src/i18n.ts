@@ -1,72 +1,66 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
-import ar from './locales/ar.json';
-import bn from './locales/bn.json';
-import cs from './locales/cs.json';
-import de_AT from './locales/de-AT.json';
-import de from './locales/de.json';
-import el from './locales/el.json';
+// 기본/주요 언어(en, ko)만 초기 번들에 포함하고 나머지 24개 로케일은 필요 시 지연 로드
 import en from './locales/en.json';
-import es from './locales/es.json';
-import fr from './locales/fr.json';
-import id from './locales/id.json';
-import it from './locales/it.json';
-import ja from './locales/ja.json';
-import km from './locales/km.json';
 import ko from './locales/ko.json';
-import lo from './locales/lo.json';
-import mn from './locales/mn.json';
-import ms from './locales/ms.json';
-import my from './locales/my.json';
-import pl from './locales/pl.json';
-import ru from './locales/ru.json';
-import th from './locales/th.json';
-import tr from './locales/tr.json';
-import vi from './locales/vi.json';
-import yue from './locales/yue.json';
-import zh_TW from './locales/zh-TW.json';
-import zh from './locales/zh.json';
+
+const localeLoaders = import.meta.glob<{ default: Record<string, unknown> }>([
+  './locales/*.json',
+  '!./locales/en.json',
+  '!./locales/ko.json',
+]);
+
+const SUPPORTED_LANGUAGES = new Set<string>([
+  'ar', 'bn', 'cs', 'de-AT', 'de', 'el', 'en', 'es', 'fr', 'id',
+  'it', 'ja', 'km', 'ko', 'lo', 'mn', 'ms', 'my', 'pl', 'ru',
+  'th', 'tr', 'vi', 'yue', 'zh-TW', 'zh',
+]);
 
 const resources = {
-  'ar': { translation: ar },
-  'bn': { translation: bn },
-  'cs': { translation: cs },
-  'de-AT': { translation: de_AT },
-  'de': { translation: de },
-  'el': { translation: el },
-  'en': { translation: en },
-  'es': { translation: es },
-  'fr': { translation: fr },
-  'id': { translation: id },
-  'it': { translation: it },
-  'ja': { translation: ja },
-  'km': { translation: km },
-  'ko': { translation: ko },
-  'lo': { translation: lo },
-  'mn': { translation: mn },
-  'ms': { translation: ms },
-  'my': { translation: my },
-  'pl': { translation: pl },
-  'ru': { translation: ru },
-  'th': { translation: th },
-  'tr': { translation: tr },
-  'vi': { translation: vi },
-  'yue': { translation: yue },
-  'zh-TW': { translation: zh_TW },
-  'zh': { translation: zh },
+  en: { translation: en },
+  ko: { translation: ko },
 };
+
+const loadedLanguages = new Set<string>(['en', 'ko']);
+const pendingLanguageLoads = new Map<string, Promise<void>>();
+
+export async function ensureLanguageLoaded(lng: string): Promise<void> {
+  if (!lng || loadedLanguages.has(lng) || !SUPPORTED_LANGUAGES.has(lng)) return;
+
+  const existing = pendingLanguageLoads.get(lng);
+  if (existing) return existing;
+
+  const loader = localeLoaders[`./locales/${lng}.json`];
+  if (!loader) return;
+
+  const loadPromise = loader()
+    .then((mod) => {
+      const bundle = mod?.default ?? mod;
+      i18n.addResourceBundle(lng, 'translation', bundle, true, true);
+      loadedLanguages.add(lng);
+    })
+    .catch((err) => {
+      console.warn(`Failed to lazy-load locale "${lng}":`, err);
+    })
+    .finally(() => {
+      pendingLanguageLoads.delete(lng);
+    });
+
+  pendingLanguageLoads.set(lng, loadPromise);
+  return loadPromise;
+}
 
 const getInitialLanguage = (): string => {
   try {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const urlLang = params.get('lang');
-      if (urlLang && Object.prototype.hasOwnProperty.call(resources, urlLang)) {
+      if (urlLang && SUPPORTED_LANGUAGES.has(urlLang)) {
         return urlLang;
       }
       const savedLang = localStorage.getItem('appLanguage') || localStorage.getItem('i18nextLng');
-      if (savedLang && Object.prototype.hasOwnProperty.call(resources, savedLang)) {
+      if (savedLang && SUPPORTED_LANGUAGES.has(savedLang)) {
         return savedLang;
       }
     }
@@ -76,16 +70,33 @@ const getInitialLanguage = (): string => {
   return 'en';
 };
 
+const initialLanguage = getInitialLanguage();
+
 i18n
   .use(initReactI18next)
   .init({
     resources,
-    lng: getInitialLanguage(),
+    lng: loadedLanguages.has(initialLanguage) ? initialLanguage : 'en',
     fallbackLng: 'en',
     interpolation: {
       escapeValue: false // React already safes from xss
     }
   });
+
+// changeLanguage 호출 시 미로드 로케일을 자동으로 동적 로드한 뒤 언어 전환
+const originalChangeLanguage = i18n.changeLanguage.bind(i18n);
+i18n.changeLanguage = ((lng?: string, callback?: Parameters<typeof originalChangeLanguage>[1]) => {
+  if (lng && SUPPORTED_LANGUAGES.has(lng) && !loadedLanguages.has(lng)) {
+    return ensureLanguageLoaded(lng).then(() => originalChangeLanguage(lng, callback));
+  }
+  return originalChangeLanguage(lng, callback);
+}) as typeof i18n.changeLanguage;
+
+if (!loadedLanguages.has(initialLanguage)) {
+  ensureLanguageLoaded(initialLanguage).then(() => {
+    originalChangeLanguage(initialLanguage);
+  });
+}
 
 if (typeof window !== 'undefined') {
   i18n.on('languageChanged', (lng) => {

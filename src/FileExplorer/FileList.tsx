@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
@@ -32,6 +32,22 @@ const isVideoFile = (fileName: string) => {
   const ext = fileName.toLowerCase().split('.').pop() || '';
   return ['mp4', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'm4v', '3gp', 'ts', 'asf', 'rmvb'].includes(ext);
 };
+
+// 재사용 가능한 Intl 포매터/콜레이터 (매 렌더·비교마다 새로 생성하지 않음)
+const fileNameCollator = new Intl.Collator(undefined, { numeric: true });
+const fileDateFormatter = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+const VIRTUAL_ROW_HEIGHT = 31;
+const VIRTUAL_HEADER_HEIGHT = 33;
+const VIRTUAL_THRESHOLD = 80;
+const VIRTUAL_OVERSCAN = 15;
 
 
 interface FileListProps {
@@ -268,7 +284,52 @@ export default function FileList({
   const prevCompressDialogOpen = useRef(compressDialogOpen);
   const prevZipDialogOpen = useRef(zipDialogOpen);
   const prevPathRef = useRef<string | null>(null);
-  const prevSortedFilesRef = useRef<FileData[]>([]);
+  const prevSortedPathSetRef = useRef<Set<string>>(new Set());
+
+  // 가상 스크롤 상태 (대용량 폴더 렌더링 최적화)
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+  const scrollRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    setViewportHeight(el.clientHeight || 600);
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const h = entry.contentRect.height;
+        if (h > 0) setViewportHeight((prev) => (Math.abs(prev - h) > 2 ? h : prev));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    // 경로 전환 시 스크롤 및 ref 맵 정리
+    fileRefs.current.clear();
+    setScrollTop(0);
+    if (containerRef.current) {
+      containerRef.current.scrollTop = 0;
+    }
+  }, [path]);
+
+  const handleContainerScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const nextTop = e.currentTarget.scrollTop;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      setScrollTop(nextTop);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (prevCompressDialogOpen.current && !compressDialogOpen) {
@@ -319,6 +380,9 @@ export default function FileList({
     return () => observer.disconnect();
   }, [enableAutoResize, activeColumnSettings]);
 
+  const lastSubDirSnapshotRef = useRef<{ path: string; key: string } | null>(null);
+  const watcherTriggeredRef = useRef(false);
+
   useEffect(() => {
     if (filesOverride) {
       setFiles(filesOverride);
@@ -328,11 +392,15 @@ export default function FileList({
     }
     if (!path) return;
     
-    if (prevPathRef.current !== path) {
+    const isPathChanged = prevPathRef.current !== path;
+    if (isPathChanged) {
       setLastSelectedIndex(null);
       setAnchorIndex(null);
+      lastSubDirSnapshotRef.current = null;
     }
     prevPathRef.current = path;
+    const triggeredByWatcher = watcherTriggeredRef.current;
+    watcherTriggeredRef.current = false;
     let isMounted = true;
 
     const loadFiles = async () => {
@@ -340,8 +408,10 @@ export default function FileList({
         const entries = await invoke<any[]>('read_directory', { path });
         if (!isMounted) return;
 
+        const subDirNames: string[] = [];
         const filesWithStats = entries.map((entry) => {
           const isDir = entry.isDirectory;
+          if (isDir) subDirNames.push(entry.name);
           const extension = isDir ? '' : (entry.name.split('.').pop() || '');
           const type = isDir ? 'File folder' : (extension ? `${extension.toUpperCase()} File` : 'File');
 
@@ -361,6 +431,15 @@ export default function FileList({
 
         if (isMounted) {
           setFiles(filesWithStats);
+
+          // 워처 변경 시 하위 폴더 구성이 실제로 바뀐 경우에만 상위 FolderTree 갱신 트리거
+          subDirNames.sort();
+          const subDirKey = subDirNames.join('\0');
+          const prevSnap = lastSubDirSnapshotRef.current;
+          lastSubDirSnapshotRef.current = { path, key: subDirKey };
+          if (triggeredByWatcher && prevSnap && prevSnap.path === path && prevSnap.key !== subDirKey) {
+            onRefreshRef.current?.();
+          }
         }
       } catch (error) {
         if (isMounted) {
@@ -400,10 +479,10 @@ export default function FileList({
         clearTimeout(timer);
         timer = setTimeout(() => {
           if (!isCancelled && !renamingFileRef.current) {
+            watcherTriggeredRef.current = true;
             setVersion((v) => v + 1);
-            if (onRefreshRef.current) onRefreshRef.current();
           }
-        }, 150);
+        }, 250);
       },
       { recursive: false }
     )
@@ -577,10 +656,25 @@ export default function FileList({
     }));
   };
 
-  const sortedFiles = [...files]
-    .filter((file) => !searchQuery || file.name.toLowerCase().includes(searchQuery.toLowerCase()))
-    .filter((file) => {
-      for (const [key, filter] of Object.entries(activeFilters)) {
+  const filesByPath = useMemo(() => {
+    const map = new Map<string, FileData>();
+    for (let i = 0; i < files.length; i++) {
+      map.set(files[i].path, files[i]);
+    }
+    return map;
+  }, [files]);
+
+  const sortedFiles = useMemo(() => {
+    const normalizedQuery = searchQuery ? searchQuery.toLowerCase() : '';
+    const filterEntries = Object.entries(activeFilters);
+
+    const filtered = files.filter((file) => {
+      if (normalizedQuery && !file.name.toLowerCase().includes(normalizedQuery)) {
+        return false;
+      }
+
+      for (let i = 0; i < filterEntries.length; i++) {
+        const [key, filter] = filterEntries[i];
         let val: any = null;
         if (key === 'name') val = file.name;
         else if (key === 'path') val = file.path;
@@ -592,7 +686,7 @@ export default function FileList({
 
         if (val === null) return false;
 
-        if (['name', 'path', 'type'].includes(key)) {
+        if (key === 'name' || key === 'path' || key === 'type') {
           if (filter.value && !String(val).toLowerCase().includes(filter.value.toLowerCase())) return false;
         } else if (key === 'size') {
           const size = Number(val);
@@ -601,7 +695,7 @@ export default function FileList({
           if (filter.operator === 'gt' && size <= v1) return false;
           if (filter.operator === 'lt' && size >= v1) return false;
           if (filter.operator === 'range' && (size < v1 || size > v2)) return false;
-        } else if (['birthtime', 'mtime', 'atime'].includes(key)) {
+        } else if (key === 'birthtime' || key === 'mtime' || key === 'atime') {
           const date = val as Date;
           const time = date.getTime();
           const d1 = new Date(filter.value).getTime();
@@ -615,17 +709,19 @@ export default function FileList({
         }
       }
       return true;
-    })
-    .sort((a, b) => {
+    });
+
+    const { key, direction } = sortConfig;
+    const dirSign = direction === 'asc' ? 1 : -1;
+
+    return filtered.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) {
         return a.isDirectory ? -1 : 1;
       }
 
-      const { key, direction } = sortConfig;
       let result = 0;
-
       if (key === 'name') {
-        result = a.name.localeCompare(b.name, undefined, { numeric: true });
+        result = fileNameCollator.compare(a.name, b.name);
       } else if (key === 'path') {
         result = a.path.localeCompare(b.path);
       } else if (key === 'size') {
@@ -635,32 +731,97 @@ export default function FileList({
       } else if (key === 'type') {
         result = a.type.localeCompare(b.type);
       } else if (key === 'mtime') {
-        const timeA = a.mtime?.getTime() || 0;
-        const timeB = b.mtime?.getTime() || 0;
-        result = timeA - timeB;
+        result = (a.mtime?.getTime() || 0) - (b.mtime?.getTime() || 0);
       } else if (key === 'birthtime') {
-        const timeA = a.birthtime?.getTime() || 0;
-        const timeB = b.birthtime?.getTime() || 0;
-        result = timeA - timeB;
+        result = (a.birthtime?.getTime() || 0) - (b.birthtime?.getTime() || 0);
       } else if (key === 'atime') {
-        const timeA = a.atime?.getTime() || 0;
-        const timeB = b.atime?.getTime() || 0;
-        result = timeA - timeB;
+        result = (a.atime?.getTime() || 0) - (b.atime?.getTime() || 0);
       }
 
-      return direction === 'asc' ? result : -result;
+      return result * dirSign;
     });
+  }, [files, searchQuery, activeFilters, sortConfig]);
+
+  const sortedPathSet = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < sortedFiles.length; i++) {
+      set.add(sortedFiles[i].path);
+    }
+    return set;
+  }, [sortedFiles]);
+
+  const selectedTotalSize = useMemo(() => {
+    let total = 0;
+    selectedFiles.forEach((p) => {
+      const f = filesByPath.get(p);
+      if (f && !f.isDirectory) total += f.size;
+    });
+    return total;
+  }, [selectedFiles, filesByPath]);
+
+  const clipboardMoveSet = useMemo(() => {
+    if (clipboard?.op !== 'move' || !clipboard.paths.length) return null;
+    return new Set(clipboard.paths);
+  }, [clipboard]);
+
+  // 가상 스크롤 대상 여부 및 표시 구간 계산
+  const isVirtualized = sortedFiles.length > VIRTUAL_THRESHOLD;
+  const virtualRange = useMemo(() => {
+    if (!isVirtualized) {
+      return { startIndex: 0, endIndex: sortedFiles.length - 1, topPadding: 0, bottomPadding: 0 };
+    }
+    const effectiveTop = Math.max(0, scrollTop - VIRTUAL_HEADER_HEIGHT);
+    const startIndex = Math.max(0, Math.floor(effectiveTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN);
+    const visibleCount = Math.ceil(viewportHeight / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2;
+    const endIndex = Math.min(sortedFiles.length - 1, startIndex + visibleCount);
+    const topPadding = startIndex * VIRTUAL_ROW_HEIGHT;
+    const bottomPadding = Math.max(0, (sortedFiles.length - 1 - endIndex) * VIRTUAL_ROW_HEIGHT);
+    return { startIndex, endIndex, topPadding, bottomPadding };
+  }, [isVirtualized, scrollTop, viewportHeight, sortedFiles.length]);
+
+  const scrollRowIntoView = useCallback((index: number, filePath?: string) => {
+    if (index < 0 || index >= sortedFiles.length) return;
+    const targetPath = filePath || sortedFiles[index]?.path;
+    const el = targetPath ? fileRefs.current.get(targetPath) : undefined;
+    if (el) {
+      el.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) return;
+    const rowTop = VIRTUAL_HEADER_HEIGHT + index * VIRTUAL_ROW_HEIGHT;
+    const rowBottom = rowTop + VIRTUAL_ROW_HEIGHT;
+    const viewTop = container.scrollTop + VIRTUAL_HEADER_HEIGHT;
+    const viewBottom = container.scrollTop + container.clientHeight;
+    if (rowTop < viewTop) {
+      container.scrollTop = Math.max(0, rowTop - VIRTUAL_HEADER_HEIGHT);
+    } else if (rowBottom > viewBottom) {
+      container.scrollTop = Math.max(0, rowBottom - container.clientHeight);
+    }
+  }, [sortedFiles]);
 
   // Auto-select adjacent file after deletion, or preserve & focus newly pasted/created files
   useEffect(() => {
+    const prevSet = prevSortedPathSetRef.current;
     if (sortedFiles.length > 0 && selectedFiles.size > 0) {
-      const selectedArray = Array.from(selectedFiles);
-      const anyExist = selectedArray.some(p => sortedFiles.some(f => f.path === p));
-      
+      let anyExist = false;
+      for (const p of selectedFiles) {
+        if (sortedPathSet.has(p)) {
+          anyExist = true;
+          break;
+        }
+      }
+
       if (!anyExist) {
         // Only trigger adjacent selection if the selected files were ACTUALLY in the previous list (i.e. deleted)
         // If they weren't in the previous list, they are newly pasted/created items that are still loading!
-        const wasInPrevList = selectedArray.some(p => prevSortedFilesRef.current.some(f => f.path === p));
+        let wasInPrevList = false;
+        for (const p of selectedFiles) {
+          if (prevSet.has(p)) {
+            wasInPrevList = true;
+            break;
+          }
+        }
         if (wasInPrevList && lastSelectedIndex !== null) {
           const newIndex = Math.min(lastSelectedIndex, sortedFiles.length - 1);
           const nextFile = sortedFiles[newIndex];
@@ -668,7 +829,7 @@ export default function FileList({
             onSelectFiles(new Set([nextFile.path]));
             setLastSelectedIndex(newIndex);
             setAnchorIndex(newIndex);
-            
+
             if (document.activeElement === document.body || document.activeElement?.className.includes('message-dialog-button')) {
               rootRef.current?.focus();
             }
@@ -680,12 +841,17 @@ export default function FileList({
         if (firstMatchingIndex !== -1 && (lastSelectedIndex === null || !selectedFiles.has(sortedFiles[lastSelectedIndex]?.path))) {
           setLastSelectedIndex(firstMatchingIndex);
           setAnchorIndex(firstMatchingIndex);
-          const el = fileRefs.current.get(sortedFiles[firstMatchingIndex].path);
-          el?.scrollIntoView({ block: 'nearest' });
+          scrollRowIntoView(firstMatchingIndex, sortedFiles[firstMatchingIndex].path);
         }
       }
     } else if (sortedFiles.length === 0 && selectedFiles.size > 0) {
-      const wasInPrevList = Array.from(selectedFiles).some(p => prevSortedFilesRef.current.some(f => f.path === p));
+      let wasInPrevList = false;
+      for (const p of selectedFiles) {
+        if (prevSet.has(p)) {
+          wasInPrevList = true;
+          break;
+        }
+      }
       if (wasInPrevList) {
         onSelectFiles(new Set());
         setLastSelectedIndex(null);
@@ -695,15 +861,8 @@ export default function FileList({
         }
       }
     }
-    prevSortedFilesRef.current = sortedFiles;
-  }, [sortedFiles, selectedFiles, lastSelectedIndex, onSelectFiles]);
-
-  useEffect(() => {
-    if (searchQuery) {
-      // console.log('Current Search Folder:', path);
-      // console.log('Filtered Files:', sortedFiles);
-    }
-  }, [searchQuery, path, files, sortConfig]);
+    prevSortedPathSetRef.current = sortedPathSet;
+  }, [sortedFiles, sortedPathSet, selectedFiles, lastSelectedIndex, onSelectFiles, scrollRowIntoView]);
 
   const formatSize = (bytes: number, isDir?: boolean) => {
     if (isDir) return '';
@@ -716,7 +875,7 @@ export default function FileList({
 
   const formatDate = (date: Date | null) => {
     if (!date) return '-';
-    return date.toLocaleString();
+    return fileDateFormatter.format(date);
   };
 
   // Close context menu on click or external trigger
@@ -819,29 +978,15 @@ export default function FileList({
       };
       setSelectionRect(newRect);
 
-      // Calculate intersection
+      // Calculate intersection mathematically using fixed row height (virtualization-safe & zero DOM reflow)
       const newSelected = new Set<string>();
-      sortedFiles.forEach((file) => {
-        const el = fileRefs.current.get(file.path);
-        if (el) {
-          const itemRect = {
-            x: el.offsetLeft,
-            y: el.offsetTop,
-            w: el.offsetWidth,
-            h: el.offsetHeight
-          };
-
-          // Simple AABB intersection
-          if (
-            newRect.x < itemRect.x + itemRect.w &&
-            newRect.x + newRect.w > itemRect.x &&
-            newRect.y < itemRect.y + itemRect.h &&
-            newRect.y + newRect.h > itemRect.y
-          ) {
-            newSelected.add(file.path);
-          }
+      const startRow = Math.max(0, Math.floor((newRect.y - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT));
+      const endRow = Math.min(sortedFiles.length - 1, Math.floor((newRect.y + newRect.h - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT));
+      if (endRow >= startRow && newRect.y + newRect.h > VIRTUAL_HEADER_HEIGHT) {
+        for (let idx = startRow; idx <= endRow; idx++) {
+          newSelected.add(sortedFiles[idx].path);
         }
-      });
+      }
       onSelectFiles(newSelected);
     };
 
@@ -995,10 +1140,12 @@ export default function FileList({
 
   useEffect(() => {
     if (renamingFile) {
-      const el = fileRefs.current.get(renamingFile);
-      el?.scrollIntoView({ block: 'nearest' });
+      const idx = sortedFiles.findIndex((f) => f.path === renamingFile);
+      if (idx !== -1) {
+        scrollRowIntoView(idx, renamingFile);
+      }
     }
-  }, [renamingFile]);
+  }, [renamingFile, sortedFiles, scrollRowIntoView]);
 
   const canWriteToCurrentPath = useMemo(() => {
     if (!path || path === 'My PC' || path.length < 3) return false; // Disable in search view or PC root
@@ -1819,8 +1966,7 @@ export default function FileList({
       setLastSelectedIndex(newIndex);
 
       // Scroll into view
-      const el = fileRefs.current.get(sortedFiles[newIndex].path);
-      el?.scrollIntoView({ block: 'nearest' });
+      scrollRowIntoView(newIndex, sortedFiles[newIndex].path);
 
       if (e.shiftKey) {
         const startIdx = anchorIndex ?? lastSelectedIndex ?? newIndex;
@@ -2150,6 +2296,7 @@ export default function FileList({
         ref={containerRef}
         style={{ flex: 1, overflowY: 'auto', overflowX: enableAutoResize ? 'hidden' : 'auto', position: 'relative', userSelect: 'none' }}
         onMouseDown={handleMouseDown}
+        onScroll={handleContainerScroll}
       >
         <div
           className="file-list-header"
@@ -2181,12 +2328,25 @@ export default function FileList({
             {files.length > 0 && searchQuery ? 'No search results found.' : 'No files found.'}
           </div>
         ) : (
-          <ul style={{ listStyleType: 'none', padding: 0, margin: 0 }}>
-            {sortedFiles.map((file, index) => (
+          <ul
+            style={{
+              listStyleType: 'none',
+              padding: 0,
+              margin: 0,
+              paddingTop: virtualRange.topPadding,
+              paddingBottom: virtualRange.bottomPadding,
+            }}
+          >
+            {sortedFiles.slice(virtualRange.startIndex, virtualRange.endIndex + 1).map((file, sliceOffset) => {
+              const index = virtualRange.startIndex + sliceOffset;
+              return (
               <li
                 key={file.path}
                 className={`file-list-row ${selectedFiles.has(file.path) ? 'selected' : ''}`}
-                ref={(el) => { if (el) fileRefs.current.set(file.path, el); }}
+                ref={(el) => {
+                  if (el) fileRefs.current.set(file.path, el);
+                  else fileRefs.current.delete(file.path);
+                }}
                 onClick={(e) => handleFileClick(e, file, index)}
                 onDoubleClick={(e) => handleFileDoubleClick(e, file)}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -2206,7 +2366,7 @@ export default function FileList({
                 }}
                 style={{
                   minWidth: 'fit-content',
-                  opacity: (clipboard?.op === 'move' && clipboard.paths.includes(file.path)) ? 0.5 : 1
+                  opacity: clipboardMoveSet?.has(file.path) ? 0.5 : 1
                 }}
               >
                 {activeColumnSettings.map(col => col.visible && (
@@ -2252,7 +2412,8 @@ export default function FileList({
                   </div>
                 ))}
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </div>
@@ -2268,14 +2429,7 @@ export default function FileList({
               <span style={{ color: 'rgba(255,255,255,0.2)' }}>•</span>
               <div className="mhz-statusbar-item">
                 <strong>{selectedFiles.size}</strong> selected
-                {(() => {
-                  let total = 0;
-                  for (const p of selectedFiles) {
-                    const f = files.find(item => item.path === p);
-                    if (f && !f.isDirectory) total += f.size;
-                  }
-                  return total > 0 ? <span style={{ marginLeft: '4px', color: '#38bdf8' }}>({formatSize(total, false)})</span> : null;
-                })()}
+                {selectedTotalSize > 0 ? <span style={{ marginLeft: '4px', color: '#38bdf8' }}>({formatSize(selectedTotalSize, false)})</span> : null}
               </div>
             </>
           )}

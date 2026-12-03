@@ -103,6 +103,19 @@ const hashPathString = (str: string): string => {
 };
 
 export const openPdfInWindow = async (file: PdfFile) => {
+  // Rust 백엔드의 예열된(Pre-warmed) PDF 뷰어 윈도우 우선 재사용
+  if (file.path) {
+    try {
+      await invoke('open_pdf_viewer_window', {
+        pdfPath: file.path,
+        title: file.name,
+      });
+      return;
+    } catch (err) {
+      console.warn('invoke open_pdf_viewer_window fallback to WebviewWindow:', err);
+    }
+  }
+
   const cleanKey = (file.path || file.name).replace(/[^a-zA-Z0-9-_]/g, '').slice(-16);
   const pathHash = hashPathString(file.path || file.name);
   const windowLabel = `pdf-viewer-${cleanKey || 'doc'}-${pathHash}`;

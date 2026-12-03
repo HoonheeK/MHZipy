@@ -167,10 +167,12 @@
   min-width: fit-content;
   position: sticky;
   top: 0;
-  background: rgba(15, 23, 42, 0.95);
-  backdrop-filter: blur(8px);
+  background: #0f172a;
   color: var(--mhz-text-muted);
   z-index: 20;
+  height: 33px;
+  box-sizing: border-box;
+  align-items: center;
 }
 
 .file-list-header-cell {
@@ -190,6 +192,8 @@
   display: flex;
   align-items: center;
   padding: 6px 0;
+  height: 31px;
+  box-sizing: border-box;
   border-bottom: 1px solid var(--mhz-border-light);
   font-size: 0.85rem;
   color: var(--mhz-text);
