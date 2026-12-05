@@ -1,11 +1,12 @@
-use dashmap::DashMap;
 use rayon::prelude::*;
+use regex::RegexBuilder;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::fs::File;
-use std::io::{BufReader, BufWriter};
-use std::sync::RwLock;
-use regex::RegexBuilder;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE};
 use windows::Win32::Storage::FileSystem::{
@@ -13,24 +14,28 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Ioctl::{
-    FSCTL_ENUM_USN_DATA, FSCTL_READ_USN_JOURNAL, FSCTL_QUERY_USN_JOURNAL, MFT_ENUM_DATA_V0,
+    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V0,
     READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_FILE_CREATE,
     USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME,
     USN_RECORD_COMMON_HEADER, USN_RECORD_V2,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
-// 파일 정보를 담을 구조체 (메모리 최적화)
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct FileEntry {
-    pub parent_frn: u64,
-    pub name: String,
-    pub is_dir: bool,
+const MFT_V2_MAGIC: [u8; 8] = *b"MHZMFT02";
+const FLAG_IS_DIR: u8 = 1 << 0;
+const FLAG_IS_ASCII: u8 = 1 << 1;
+
+// 구버전(bincode) 인덱스 파일 하위 호환용 구조체
+#[derive(Clone, Debug, serde::Deserialize)]
+struct LegacyFileEntry {
+    parent_frn: u64,
+    name: String,
+    is_dir: bool,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PersistentData {
-    entries: Vec<(u64, FileEntry)>,
+#[derive(serde::Deserialize)]
+struct LegacyPersistentData {
+    entries: Vec<(u64, LegacyFileEntry)>,
     next_usn: i64,
     journal_id: u64,
 }
@@ -42,13 +47,189 @@ pub struct FileChange {
     pub is_dir: bool,
 }
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+/// 24바이트 고정 크기 엔트리 (파일별 힙 String 할당 제거)
+#[derive(Clone, Copy)]
+struct CompactEntry {
+    frn: u64,
+    parent_frn: u64,
+    name_offset: u32,
+    name_len: u16,
+    flags: u8,
+}
 
-// 전역 인덱스 저장소 (FRN -> FileEntry)
+/// 단일 컴팩트 인덱스 저장소:
+/// - `entries`: 연속 메모리 배열 (병렬 검색 시 캐시 효율 극대화)
+/// - `names_buf`: 모든 파일명 UTF-8 바이트를 하나의 버퍼에 패킹 (개별 String 힙 할당 제거)
+/// - `frn_to_idx`: FRN -> entries 인덱스 O(1) 조회/갱신/삭제
+#[derive(Default)]
+struct MftStore {
+    entries: Vec<CompactEntry>,
+    names_buf: Vec<u8>,
+    frn_to_idx: HashMap<u64, u32>,
+}
+
+impl MftStore {
+    fn with_capacity(entry_cap: usize, names_cap: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(entry_cap),
+            names_buf: Vec::with_capacity(names_cap),
+            frn_to_idx: HashMap::with_capacity(entry_cap),
+        }
+    }
+
+    #[inline]
+    fn name_bytes(&self, entry: &CompactEntry) -> &[u8] {
+        let start = entry.name_offset as usize;
+        let end = start + entry.name_len as usize;
+        &self.names_buf[start..end]
+    }
+
+    #[inline]
+    fn name_str(&self, entry: &CompactEntry) -> &str {
+        // names_buf에는 유효한 UTF-8(&str)만 저장되며, 로드 시에도 UTF-8 검증을 수행함
+        std::str::from_utf8(self.name_bytes(entry)).unwrap_or("")
+    }
+
+    fn upsert(&mut self, frn: u64, parent_frn: u64, name: &str, is_dir: bool) {
+        let bytes = name.as_bytes();
+        let name_len = match u16::try_from(bytes.len()) {
+            Ok(l) => l,
+            Err(_) => return, // 비정상적으로 긴 이름 무시
+        };
+        let mut flags = 0u8;
+        if is_dir {
+            flags |= FLAG_IS_DIR;
+        }
+        if name.is_ascii() {
+            flags |= FLAG_IS_ASCII;
+        }
+
+        if let Some(&idx) = self.frn_to_idx.get(&frn) {
+            let idx_usize = idx as usize;
+            if let Some(existing) = self.entries.get_mut(idx_usize) {
+                // 기존 슬롯에 들어가는 길이면 in-place 재사용
+                if existing.name_len >= name_len {
+                    let start = existing.name_offset as usize;
+                    self.names_buf[start..start + bytes.len()].copy_from_slice(bytes);
+                    existing.parent_frn = parent_frn;
+                    existing.name_len = name_len;
+                    existing.flags = flags;
+                    return;
+                }
+                if let Ok(offset) = u32::try_from(self.names_buf.len()) {
+                    self.names_buf.extend_from_slice(bytes);
+                    existing.parent_frn = parent_frn;
+                    existing.name_offset = offset;
+                    existing.name_len = name_len;
+                    existing.flags = flags;
+                }
+                return;
+            }
+        }
+
+        let Ok(name_offset) = u32::try_from(self.names_buf.len()) else {
+            return;
+        };
+        let Ok(idx) = u32::try_from(self.entries.len()) else {
+            return;
+        };
+        self.names_buf.extend_from_slice(bytes);
+        self.entries.push(CompactEntry {
+            frn,
+            parent_frn,
+            name_offset,
+            name_len,
+            flags,
+        });
+        self.frn_to_idx.insert(frn, idx);
+    }
+
+    fn remove(&mut self, frn: u64) -> Option<CompactEntry> {
+        let idx = self.frn_to_idx.remove(&frn)? as usize;
+        let removed = self.entries.swap_remove(idx);
+        if let Some(moved) = self.entries.get(idx) {
+            self.frn_to_idx.insert(moved.frn, idx as u32);
+        }
+        Some(removed)
+    }
+
+    fn reconstruct_path(&self, drive_letter: &str, frn: u64) -> Option<PathBuf> {
+        let mut path_parts: Vec<&str> = Vec::with_capacity(12);
+        let mut current_frn = frn;
+
+        // 무한 루프 방지 (최대 깊이 제한)
+        for _ in 0..50 {
+            if let Some(&idx) = self.frn_to_idx.get(&current_frn) {
+                let entry = &self.entries[idx as usize];
+                path_parts.push(self.name_str(entry));
+                let parent = entry.parent_frn;
+
+                if parent == current_frn || parent == 0 {
+                    break;
+                }
+
+                // NTFS 루트 디렉터리 (Index 5) 체크
+                if (parent & 0x0000_FFFF_FFFF_FFFF) == 5 {
+                    break;
+                }
+
+                current_frn = parent;
+            } else {
+                // 부모가 없지만 루트(Index 5)인 경우
+                if (current_frn & 0x0000_FFFF_FFFF_FFFF) == 5 {
+                    break;
+                }
+                return None; // 부모 정보 유실 (삭제된 파일 등)
+            }
+        }
+
+        path_parts.reverse();
+        let mut path = PathBuf::from(drive_letter);
+        if !drive_letter.ends_with('\\') {
+            path.push("\\");
+        }
+        for part in path_parts {
+            path.push(part);
+        }
+        Some(path)
+    }
+}
+
+#[inline]
+fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let n_len = needle_lower.len();
+    if n_len == 0 {
+        return true;
+    }
+    if n_len > haystack.len() {
+        return false;
+    }
+    let first = needle_lower[0];
+    let last_start = haystack.len() - n_len;
+    let mut i = 0;
+    while i <= last_start {
+        if haystack[i].to_ascii_lowercase() == first {
+            let mut matched = true;
+            let mut j = 1;
+            while j < n_len {
+                if haystack[i + j].to_ascii_lowercase() != needle_lower[j] {
+                    matched = false;
+                    break;
+                }
+                j += 1;
+            }
+            if matched {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+// 전역 인덱스 저장소
 pub struct MftIndex {
-    pub entries: DashMap<u64, FileEntry>,
-    search_index: RwLock<Vec<(u64, String)>>,
+    store: RwLock<MftStore>,
     pub drive_letter: String,
     pub is_indexing: Arc<AtomicBool>,
     pub stop_monitoring: Arc<AtomicBool>,
@@ -57,8 +238,7 @@ pub struct MftIndex {
 impl MftIndex {
     pub fn new(drive_letter: String) -> Self {
         Self {
-            entries: DashMap::new(),
-            search_index: RwLock::new(Vec::new()),
+            store: RwLock::new(MftStore::default()),
             drive_letter,
             is_indexing: Arc::new(AtomicBool::new(false)),
             stop_monitoring: Arc::new(AtomicBool::new(false)),
@@ -76,7 +256,7 @@ impl MftIndex {
         unsafe {
             CreateFileW(
                 PCWSTR(path_wide.as_ptr()),
-                GENERIC_READ.0, // GENERIC_READ
+                GENERIC_READ.0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE,
                 None,
                 OPEN_EXISTING,
@@ -92,44 +272,150 @@ impl MftIndex {
         }
     }
 
-    // 인덱스를 파일에 저장
+    // 인덱스를 파일에 스트리밍 저장 (임시 Vec 복제 없이 단일 읽기 락에서 직접 기록)
     pub fn save_to_disk(&self, path: &Path, next_usn: i64, journal_id: u64) -> Result<(), String> {
-        let persistent_data = PersistentData {
-            entries: self.entries.iter().map(|r| (*r.key(), r.value().clone())).collect(),
-            next_usn,
-            journal_id,
-        };
+        let store = self
+            .store
+            .read()
+            .map_err(|e| format!("Failed to lock MFT store for save: {}", e))?;
 
         let file = File::create(path).map_err(|e| format!("Failed to create index file: {}", e))?;
-        let writer = BufWriter::new(file);
-        // bincode는 빠르고 간결한 직렬화/역직렬화 라이브러리입니다.
-        bincode::serialize_into(writer, &persistent_data)
-            .map_err(|e| format!("Failed to serialize index: {}", e))?;
+        let mut writer = BufWriter::with_capacity(256 * 1024, file);
+
+        writer
+            .write_all(&MFT_V2_MAGIC)
+            .and_then(|_| writer.write_all(&next_usn.to_le_bytes()))
+            .and_then(|_| writer.write_all(&journal_id.to_le_bytes()))
+            .and_then(|_| writer.write_all(&(store.entries.len() as u64).to_le_bytes()))
+            .and_then(|_| writer.write_all(&(store.names_buf.len() as u64).to_le_bytes()))
+            .and_then(|_| writer.write_all(&store.names_buf))
+            .map_err(|e| format!("Failed to write index header/names: {}", e))?;
+
+        let mut rec_buf = [0u8; 23];
+        for entry in &store.entries {
+            rec_buf[0..8].copy_from_slice(&entry.frn.to_le_bytes());
+            rec_buf[8..16].copy_from_slice(&entry.parent_frn.to_le_bytes());
+            rec_buf[16..20].copy_from_slice(&entry.name_offset.to_le_bytes());
+            rec_buf[20..22].copy_from_slice(&entry.name_len.to_le_bytes());
+            rec_buf[22] = entry.flags;
+            writer
+                .write_all(&rec_buf)
+                .map_err(|e| format!("Failed to write index entry: {}", e))?;
+        }
+
+        writer
+            .flush()
+            .map_err(|e| format!("Failed to flush index file: {}", e))?;
         Ok(())
     }
 
-    // 파일에서 인덱스를 로드
+    // 파일에서 인덱스를 스트리밍 로드 (v2 컴팩트 포맷 직접 로드 + 구버전 bincode 자동 마이그레이션)
     pub fn load_from_disk(&self, path: &Path) -> Result<(i64, u64), String> {
         let file = File::open(path).map_err(|e| format!("Failed to open index file: {}", e))?;
-        let reader = BufReader::new(file);
-        let persistent_data: PersistentData = bincode::deserialize_from(reader)
-            .map_err(|e| format!("Failed to deserialize index: {}", e))?;
+        let mut reader = BufReader::with_capacity(256 * 1024, file);
 
-        self.entries.clear();
-        for (k, v) in persistent_data.entries {
-            self.entries.insert(k, v);
+        let mut magic = [0u8; 8];
+        reader
+            .read_exact(&mut magic)
+            .map_err(|e| format!("Failed to read index magic: {}", e))?;
+
+        if magic == MFT_V2_MAGIC {
+            let mut hdr = [0u8; 32];
+            reader
+                .read_exact(&mut hdr)
+                .map_err(|e| format!("Failed to read index header: {}", e))?;
+
+            let next_usn = i64::from_le_bytes(hdr[0..8].try_into().unwrap());
+            let journal_id = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+            let count = u64::from_le_bytes(hdr[16..24].try_into().unwrap()) as usize;
+            let names_len = u64::from_le_bytes(hdr[24..32].try_into().unwrap()) as usize;
+
+            let mut names_buf = vec![0u8; names_len];
+            reader
+                .read_exact(&mut names_buf)
+                .map_err(|e| format!("Failed to read index names buffer: {}", e))?;
+
+            // 전체 이름 버퍼가 유효한 UTF-8인지 1회 검증
+            if std::str::from_utf8(&names_buf).is_err() {
+                return Err("Corrupted MFT index names buffer (invalid UTF-8)".to_string());
+            }
+
+            let mut entries = Vec::with_capacity(count);
+            let mut frn_to_idx = HashMap::with_capacity(count);
+            let mut rec_buf = [0u8; 23];
+
+            for idx in 0..count {
+                reader
+                    .read_exact(&mut rec_buf)
+                    .map_err(|e| format!("Failed to read index entry {}: {}", idx, e))?;
+                let frn = u64::from_le_bytes(rec_buf[0..8].try_into().unwrap());
+                let parent_frn = u64::from_le_bytes(rec_buf[8..16].try_into().unwrap());
+                let name_offset = u32::from_le_bytes(rec_buf[16..20].try_into().unwrap());
+                let name_len = u16::from_le_bytes(rec_buf[20..22].try_into().unwrap());
+                let flags = rec_buf[22];
+
+                let end = (name_offset as usize).saturating_add(name_len as usize);
+                if end > names_len {
+                    return Err("Corrupted MFT index entry bounds".to_string());
+                }
+
+                frn_to_idx.insert(frn, idx as u32);
+                entries.push(CompactEntry {
+                    frn,
+                    parent_frn,
+                    name_offset,
+                    name_len,
+                    flags,
+                });
+            }
+
+            let new_store = MftStore {
+                entries,
+                names_buf,
+                frn_to_idx,
+            };
+            let mut guard = self
+                .store
+                .write()
+                .map_err(|e| format!("Failed to lock MFT store for load: {}", e))?;
+            *guard = new_store;
+            return Ok((next_usn, journal_id));
         }
 
-        self.rebuild_search_index()?;
-        
+        // 구버전(bincode) 포맷 폴백 로드 후 v2로 자동 마이그레이션 저장
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| format!("Failed to rewind legacy index file: {}", e))?;
+        let persistent_data: LegacyPersistentData = bincode::deserialize_from(reader)
+            .map_err(|e| format!("Failed to deserialize legacy index: {}", e))?;
+
+        let count = persistent_data.entries.len();
+        let mut new_store = MftStore::with_capacity(count, count.saturating_mul(24));
+        for (frn, v) in persistent_data.entries {
+            new_store.upsert(frn, v.parent_frn, &v.name, v.is_dir);
+        }
+
+        {
+            let mut guard = self
+                .store
+                .write()
+                .map_err(|e| format!("Failed to lock MFT store for legacy load: {}", e))?;
+            *guard = new_store;
+        }
+
+        // 다음 시작부터 초고속 스트리밍 로드가 되도록 v2 포맷으로 조용히 업그레이드
+        let _ = self.save_to_disk(path, persistent_data.next_usn, persistent_data.journal_id);
+
         Ok((persistent_data.next_usn, persistent_data.journal_id))
     }
 
-    // 2. MFT 인덱싱 (FSCTL_ENUM_USN_DATA)
+    // 2. MFT 인덱싱 (FSCTL_ENUM_USN_DATA) - 로컬 컴팩트 스토어 구축 후 1회 스왑
     pub fn build_index(&self) -> Result<(usize, i64, u64), String> {
         // 이미 인덱싱 중이면 중복 실행 방지
         if self.is_indexing.swap(true, Ordering::SeqCst) {
-            return Err("MFT indexing is already in progress. Please wait until it completes.".to_string());
+            return Err(
+                "MFT indexing is already in progress. Please wait until it completes.".to_string(),
+            );
         }
 
         // 인덱싱 종료 시 is_indexing을 false로 되돌리는 RAII 가드
@@ -147,7 +433,6 @@ impl MftIndex {
         self.stop_monitoring.store(false, Ordering::SeqCst);
 
         let handle = self.get_volume_handle()?;
-        self.entries.clear();
 
         // 1. 현재 USN 저널 상태 조회 (모니터링 시작점 확보)
         let mut journal_data = USN_JOURNAL_DATA_V0::default();
@@ -162,7 +447,8 @@ impl MftIndex {
                 size_of::<USN_JOURNAL_DATA_V0>() as u32,
                 Some(&mut bytes_returned),
                 None,
-            ).map_err(|e| format!("Failed to query USN journal: {}", e))?;
+            )
+            .map_err(|e| format!("Failed to query USN journal: {}", e))?;
         }
 
         // MFT 열거 설정
@@ -172,7 +458,9 @@ impl MftIndex {
             HighUsn: journal_data.NextUsn, // 스냅샷 시점 고정
         };
 
+        let mut new_store = MftStore::with_capacity(262_144, 6 * 1024 * 1024);
         let mut buffer = vec![0u8; 1024 * 1024]; // 1MB 버퍼
+        let mut name_scratch = String::with_capacity(256);
         let mut bytes_returned = 0u32;
 
         loop {
@@ -197,11 +485,6 @@ impl MftIndex {
                 return Err(format!("DeviceIoControl failed: {:?}", err));
             }
 
-            if bytes_returned == 0 {
-                break;
-            }
-
-            // 출력 버퍼의 첫 8바이트는 다음 시작 FRN입니다.
             if bytes_returned < 8 {
                 break;
             }
@@ -211,18 +494,15 @@ impl MftIndex {
             // 레코드 파싱
             let mut offset = 8;
             while offset < bytes_returned as usize {
-                // 공통 헤더를 읽어 레코드 길이를 확인
                 let record_header =
                     unsafe { &*(buffer.as_ptr().add(offset) as *const USN_RECORD_COMMON_HEADER) };
                 let record_len = record_header.RecordLength as usize;
 
-                if offset + record_len > bytes_returned as usize {
+                if record_len == 0 || offset + record_len > bytes_returned as usize {
                     break;
                 }
 
-                // V2 레코드로 변환
                 let record = unsafe { &*(buffer.as_ptr().add(offset) as *const USN_RECORD_V2) };
-
                 let name_len = record.FileNameLength as usize;
                 let name_offset = record.FileNameOffset as usize;
 
@@ -230,20 +510,18 @@ impl MftIndex {
                     let name_ptr =
                         unsafe { (record as *const _ as *const u8).add(name_offset) as *const u16 };
                     let name_slice = unsafe { std::slice::from_raw_parts(name_ptr, name_len / 2) };
-                    let name = String::from_utf16_lossy(name_slice);
+
+                    // 스크래치 문자열을 재사용하여 파일별 임시 String 힙 할당 제거
+                    name_scratch.clear();
+                    for ch in std::char::decode_utf16(name_slice.iter().copied()) {
+                        name_scratch.push(ch.unwrap_or(std::char::REPLACEMENT_CHARACTER));
+                    }
 
                     let frn = record.FileReferenceNumber;
                     let parent_frn = record.ParentFileReferenceNumber;
                     let is_dir = (record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
 
-                    self.entries.insert(
-                        frn,
-                        FileEntry {
-                            parent_frn,
-                            name,
-                            is_dir,
-                        },
-                    );
+                    new_store.upsert(frn, parent_frn, &name_scratch, is_dir);
                 }
 
                 offset += record_len;
@@ -252,9 +530,18 @@ impl MftIndex {
 
         let _ = unsafe { CloseHandle(handle) };
 
-        self.rebuild_search_index()?;
+        let count = new_store.entries.len();
+        new_store.entries.shrink_to_fit();
+        new_store.names_buf.shrink_to_fit();
+        new_store.frn_to_idx.shrink_to_fit();
 
-        Ok((self.entries.len(), journal_data.NextUsn, journal_data.UsnJournalID))
+        let mut guard = self
+            .store
+            .write()
+            .map_err(|e| format!("Failed to lock MFT store after build: {}", e))?;
+        *guard = new_store;
+
+        Ok((count, journal_data.NextUsn, journal_data.UsnJournalID))
     }
 
     // 4. USN 저널 모니터링 (실시간 업데이트)
@@ -265,9 +552,13 @@ impl MftIndex {
         if let Ok(handle) = self.get_volume_handle() {
             let mut read_data = READ_USN_JOURNAL_DATA_V0 {
                 StartUsn: start_usn,
-                ReasonMask: 0xFFFFFFFF,
+                // 처리 대상 이벤트(생성/삭제/이름변경)만 수신하여 불필요한 웨이크업 제거
+                ReasonMask: USN_REASON_FILE_CREATE
+                    | USN_REASON_FILE_DELETE
+                    | USN_REASON_RENAME_OLD_NAME
+                    | USN_REASON_RENAME_NEW_NAME,
                 ReturnOnlyOnClose: 0,
-                Timeout: 1, // 0 is busy-wait, use a timeout
+                Timeout: 1,
                 BytesToWaitFor: 0,
                 UsnJournalID: journal_id,
             };
@@ -276,7 +567,6 @@ impl MftIndex {
             let mut bytes_returned = 0u32;
 
             loop {
-                // 모니터링 중단 요청이 있으면 즉시 종료
                 if self.stop_monitoring.load(Ordering::SeqCst) {
                     let _ = unsafe { CloseHandle(handle) };
                     break;
@@ -300,69 +590,78 @@ impl MftIndex {
                     read_data.StartUsn = next_usn;
 
                     let mut changes = Vec::new();
-                    let mut offset = 8; // First 8 bytes are the next USN
-                    while offset < bytes_returned as usize {
-                        let record_header = unsafe {
-                            &*(buffer.as_ptr().add(offset) as *const USN_RECORD_COMMON_HEADER)
-                        };
-                        let record_len = record_header.RecordLength as usize;
+                    let mut offset = 8;
 
-                        if record_len == 0 || offset + record_len > bytes_returned as usize {
-                            break;
-                        }
-
-                        let record =
-                            unsafe { &*(buffer.as_ptr().add(offset) as *const USN_RECORD_V2) };
-                        let frn = record.FileReferenceNumber;
-                        let name_len = record.FileNameLength as usize;
-                        let name_offset = record.FileNameOffset as usize;
-
-                        if name_len > 0 {
-                            let name_ptr = unsafe {
-                                (record as *const _ as *const u8).add(name_offset) as *const u16
+                    // 버퍼 단위 1회 쓰기 락으로 인덱스 일괄 반영 및 경로 재구성
+                    if let Ok(mut store) = self.store.write() {
+                        while offset < bytes_returned as usize {
+                            let record_header = unsafe {
+                                &*(buffer.as_ptr().add(offset) as *const USN_RECORD_COMMON_HEADER)
                             };
-                            let name_slice =
-                                unsafe { std::slice::from_raw_parts(name_ptr, name_len / 2) };
-                            let name = String::from_utf16_lossy(name_slice);
+                            let record_len = record_header.RecordLength as usize;
 
-                            // Handle different reasons
-                            if (record.Reason & (USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME)) != 0 {
-                                if let Some(entry) = self.entries.get(&frn) {
-                                    if let Some(parent_path) = self.reconstruct_path(&entry.parent_frn) {
-                                        let full_path = parent_path.join(&entry.name);
+                            if record_len == 0 || offset + record_len > bytes_returned as usize {
+                                break;
+                            }
+
+                            let record =
+                                unsafe { &*(buffer.as_ptr().add(offset) as *const USN_RECORD_V2) };
+                            let frn = record.FileReferenceNumber;
+                            let name_len = record.FileNameLength as usize;
+                            let name_offset = record.FileNameOffset as usize;
+
+                            if name_len > 0 {
+                                let name_ptr = unsafe {
+                                    (record as *const _ as *const u8).add(name_offset) as *const u16
+                                };
+                                let name_slice =
+                                    unsafe { std::slice::from_raw_parts(name_ptr, name_len / 2) };
+                                let name = String::from_utf16_lossy(name_slice);
+
+                                if (record.Reason
+                                    & (USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME))
+                                    != 0
+                                {
+                                    if let Some(&idx) = store.frn_to_idx.get(&frn) {
+                                        let entry = store.entries[idx as usize];
+                                        let is_dir = (entry.flags & FLAG_IS_DIR) != 0;
+                                        if let Some(full_path) =
+                                            store.reconstruct_path(&self.drive_letter, frn)
+                                        {
+                                            changes.push(FileChange {
+                                                action: "delete".to_string(),
+                                                path: full_path.to_string_lossy().into_owned(),
+                                                is_dir,
+                                            });
+                                        }
+                                    }
+                                    store.remove(frn);
+                                } else if (record.Reason
+                                    & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME))
+                                    != 0
+                                {
+                                    let parent_frn = record.ParentFileReferenceNumber;
+                                    let is_dir =
+                                        (record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+                                    store.upsert(frn, parent_frn, &name, is_dir);
+
+                                    if let Some(parent_path) =
+                                        store.reconstruct_path(&self.drive_letter, parent_frn)
+                                    {
+                                        let full_path = parent_path.join(&name);
                                         changes.push(FileChange {
-                                            action: "delete".to_string(),
-                                            path: full_path.to_string_lossy().to_string(),
-                                            is_dir: entry.is_dir,
+                                            action: "create".to_string(),
+                                            path: full_path.to_string_lossy().into_owned(),
+                                            is_dir,
                                         });
                                     }
                                 }
-                                self.entries.remove(&frn);
-                                if let Ok(mut search_idx) = self.search_index.write() {
-                                    search_idx.retain(|(entry_frn, _)| *entry_frn != frn);
-                                }
-                            } else if (record.Reason & (USN_REASON_FILE_CREATE | USN_REASON_RENAME_NEW_NAME)) != 0 {
-                                let parent_frn = record.ParentFileReferenceNumber;
-                                let is_dir = (record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
-                                self.entries.insert(frn, FileEntry { parent_frn, name: name.clone(), is_dir });
-                                if let Ok(mut search_idx) = self.search_index.write() {
-                                    search_idx.retain(|(entry_frn, _)| *entry_frn != frn); // Remove old entry if it was a rename
-                                    search_idx.push((frn, name.clone()));
-                                }
-                                
-                                if let Some(parent_path) = self.reconstruct_path(&parent_frn) {
-                                    let full_path = parent_path.join(&name);
-                                    changes.push(FileChange {
-                                        action: "create".to_string(),
-                                        path: full_path.to_string_lossy().to_string(),
-                                        is_dir,
-                                    });
-                                }
                             }
-                        }
 
-                        offset += record_len;
+                            offset += record_len;
+                        }
                     }
+
                     if !changes.is_empty() {
                         on_change(changes);
                     }
@@ -373,9 +672,11 @@ impl MftIndex {
         }
     }
 
-    // 3. 검색 및 경로 재구성
+    // 3. 검색 및 경로 재구성 (연속 메모리 병렬 스캔 + 제로 할당 ASCII 매칭)
     pub fn search(&self, query: &str, use_regex: bool) -> Vec<PathBuf> {
-        let search_idx = self.search_index.read().unwrap();
+        let Ok(store) = self.store.read() else {
+            return Vec::new();
+        };
 
         let regex = if use_regex {
             RegexBuilder::new(query)
@@ -386,75 +687,40 @@ impl MftIndex {
             None
         };
         let query_lower = query.to_lowercase();
+        let query_is_ascii = query_lower.is_ascii();
+        let query_bytes = query_lower.as_bytes();
+        const MAX_MATCHES: usize = 500;
+        let found_count = AtomicUsize::new(0);
 
-        // Rayon을 사용한 병렬 검색 (초고속 검색의 핵심)
-        search_idx
-            .par_iter()
-            .filter(|(_, name)| {
-                if let Some(re) = &regex {
-                    re.is_match(name)
-                } else {
-                    name.to_lowercase().contains(&query_lower)
-                }
-            })
-            .filter_map(|(frn, _)| self.reconstruct_path(frn))
-            .collect::<Vec<_>>() // 일단 병렬로 수집
-            .into_iter() // 일반 Iterator로 변환
-            .take(500)
-            .collect()
-    }
-
-    // 부모 FRN을 타고 올라가며 경로 완성
-    fn reconstruct_path(&self, frn: &u64) -> Option<PathBuf> {
-        let mut path_parts = Vec::new();
-        let mut current_frn = *frn;
-
-        // 무한 루프 방지 (최대 깊이 제한)
-        for _ in 0..50 {
-            if let Some(entry) = self.entries.get(&current_frn) {
-                path_parts.push(entry.name.clone());
-                let parent = entry.parent_frn;
-
-                // 루트 도달 체크 (자신이 부모인 경우 등)
-                // 일반적으로 루트 디렉터리의 부모는 자기 자신이거나 특정 고정값입니다.
-                if parent == current_frn || parent == 0 {
-                    break;
-                }
-
-                // NTFS 루트 디렉터리 (Index 5) 체크
-                if (parent & 0x0000_FFFF_FFFF_FFFF) == 5 {
-                    break;
-                }
-
-                current_frn = parent;
-            } else {
-                // 부모가 없지만 루트(Index 5)인 경우
-                if (current_frn & 0x0000_FFFF_FFFF_FFFF) == 5 {
-                    break;
-                }
-                return None; // 부모 정보 유실 (삭제된 파일 등)
-            }
-        }
-
-        path_parts.reverse();
-        let mut path = PathBuf::from(&self.drive_letter);
-        if !self.drive_letter.ends_with('\\') {
-            path.push("\\");
-        }
-        for part in path_parts {
-            path.push(part);
-        }
-        Some(path)
-    }
-
-    // 검색 최적화를 위한 인덱스 재생성
-    fn rebuild_search_index(&self) -> Result<(), String> {
-        let mut search_idx = self.search_index.write().map_err(|e| e.to_string())?;
-        *search_idx = self
+        let matched_frns: Vec<u64> = store
             .entries
-            .par_iter() // rayon을 사용해 병렬로 처리
-            .map(|r| (*r.key(), r.value().name.clone()))
+            .par_iter()
+            .filter_map(|entry| {
+                if found_count.load(Ordering::Relaxed) >= MAX_MATCHES {
+                    return None;
+                }
+                let is_match = if let Some(re) = &regex {
+                    re.is_match(store.name_str(entry))
+                } else if query_is_ascii {
+                    contains_ascii_ignore_case(store.name_bytes(entry), query_bytes)
+                } else if (entry.flags & FLAG_IS_ASCII) != 0 {
+                    // 비-ASCII 검색어는 순수 ASCII 파일명과 절대 일치할 수 없으므로 즉시 스킵
+                    false
+                } else {
+                    store.name_str(entry).to_lowercase().contains(&query_lower)
+                };
+
+                if is_match && found_count.fetch_add(1, Ordering::Relaxed) < MAX_MATCHES {
+                    return Some(entry.frn);
+                }
+                None
+            })
             .collect();
-        Ok(())
+
+        matched_frns
+            .into_iter()
+            .filter_map(|frn| store.reconstruct_path(&self.drive_letter, frn))
+            .take(MAX_MATCHES)
+            .collect()
     }
 }

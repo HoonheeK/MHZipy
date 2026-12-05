@@ -1599,36 +1599,57 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     };
   }, [isResizing]);
 
-  // Statistics
-  const stats = useMemo(() => {
-    const text = viewMode === 'wysiwyg'
-      ? (isTextFile ? convertBlocksToPlainText(blocks, textRules) : serializeBlocksToMarkdown(blocks))
-      : content;
-    const lines = text.split('\n').length;
-    const chars = text.length;
-    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    return { lines, chars, words };
+  // Statistics (debounced to avoid full-document block serialization on every keystroke)
+  const [stats, setStats] = useState<{ lines: number; chars: number; words: number }>({
+    lines: 1,
+    chars: 0,
+    words: 0,
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const text = viewMode === 'wysiwyg'
+        ? (isTextFile ? convertBlocksToPlainText(blocks, textRules) : serializeBlocksToMarkdown(blocks))
+        : content;
+      const lines = text.split('\n').length;
+      const chars = text.length;
+      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+      setStats((prev) =>
+        prev.lines === lines && prev.chars === chars && prev.words === words
+          ? prev
+          : { lines, chars, words }
+      );
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [content, blocks, viewMode, isTextFile, textRules]);
 
-  // Rendered preview HTML for Split or Preview mode
+  // Rendered preview HTML for Split or Preview mode only (skipped in WYSIWYG / Edit-only modes)
   const renderedFullHtml = useMemo(() => {
-    const text = viewMode === 'wysiwyg' ? serializeBlocksToMarkdown(blocks) : content;
-    if (!text.trim()) {
+    if (viewMode !== 'split' && viewMode !== 'preview') {
+      return '';
+    }
+    if (!content.trim()) {
       return '';
     }
     try {
       const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
-      return renderMarkdown(text, currentDir);
+      return renderMarkdown(content, currentDir);
     } catch (e) {
       return `<p style="color: #ef4444;">Rendering Error: ${String(e)}</p>`;
     }
-  }, [content, blocks, viewMode, filePath]);
+  }, [content, viewMode, filePath]);
 
-  // Line count for gutter
+  // Line count for gutter (only needed in Split / Edit modes)
   const lineNumbersArray = useMemo(() => {
-    const count = content.split('\n').length;
+    if (viewMode !== 'edit' && viewMode !== 'split') {
+      return [];
+    }
+    let count = 1;
+    for (let i = 0; i < content.length; i++) {
+      if (content.charCodeAt(i) === 10) count++;
+    }
     return Array.from({ length: count }, (_, i) => i + 1);
-  }, [content]);
+  }, [content, viewMode]);
 
   // Automatic TOC generation from document headings
   const tocItems = useMemo<TocItem[]>(() => {

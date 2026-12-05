@@ -20,6 +20,7 @@ import {
   Square,
   HardDrive,
   Terminal,
+  ExternalLink,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
@@ -50,6 +51,7 @@ export interface ToolbarProps {
   // Path & Filter
   currentPath: string;
   onNavigatePath: (path: string) => void;
+  onOpenCurrentInNewWindow?: () => void;
   searchQuery: string;
   onSearchChange: (query: string) => void;
 
@@ -96,6 +98,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onJumpForward,
   currentPath,
   onNavigatePath,
+  onOpenCurrentInNewWindow,
   searchQuery,
   onSearchChange,
   hasSelectedFiles,
@@ -635,6 +638,19 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               placeholder={t('toolbar.enterPath', 'Enter directory path...')}
               spellCheck={false}
             />
+            {onOpenCurrentInNewWindow && (
+              <button
+                type="button"
+                className="tb-address-action-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenCurrentInNewWindow();
+                }}
+                title={`${t('toolbar.openInNewWindow', 'Open current folder in new window')} (Ctrl+N)`}
+              >
+                <ExternalLink size={13} />
+              </button>
+            )}
           </div>
 
           <div className="tb-search-filter" title={t('menu.searchPlaceholder', 'Filter files in current folder')}>
@@ -717,7 +733,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             type="button"
             className="tb-btn"
             onClick={onOpenPowerShellManager}
-            title="Open Command Studio (PowerShell & External App Launcher)"
+            title="Open Command Studio (Quick Launch Apps: Ctrl+K)"
           >
             <Terminal size={15} color="#38bdf8" />
             <span className="tb-btn-text">Cmd Studio</span>

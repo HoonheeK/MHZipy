@@ -90,9 +90,15 @@ mod imp {
         roots
     }
 
+    fn get_cached_onedrive_roots() -> &'static [String] {
+        use std::sync::OnceLock;
+        static ONEDRIVE_ROOTS_CACHE: OnceLock<Vec<String>> = OnceLock::new();
+        ONEDRIVE_ROOTS_CACHE.get_or_init(collect_onedrive_roots)
+    }
+
     fn is_inside_onedrive(path: &str) -> bool {
         let norm = normalize_path(path).to_lowercase();
-        let roots = collect_onedrive_roots();
+        let roots = get_cached_onedrive_roots();
         roots.iter().any(|root| {
             norm == *root
                 || (norm.starts_with(root) && norm.as_bytes().get(root.len()) == Some(&b'\\'))

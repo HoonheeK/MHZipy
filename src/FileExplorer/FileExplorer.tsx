@@ -4,7 +4,7 @@ import { dirname, join } from '@tauri-apps/api/path';
 import { mkdir, rename } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import FolderTree, { WebFolderBadgeInfo } from "./FolderTree";
+import FolderTree, { WebFolderBadgeInfo, TreeRefreshSignal, FolderTreeSharedState, normalizeWinPath, cleanDisplayPath, getAncestorPaths } from "./FolderTree";
 import QuickAccessTree from "./QuickAccessTree";
 import FileList from "./FileList";
 import SearchView from "../SearchView/SearchView";
@@ -15,6 +15,18 @@ import { WebFolderItem, WebFolderEditModal } from "../WebFolder/WebFolderModals"
 import { openPowerShellManagerWindow } from "../PowerShellManager/openPowerShellManagerWindow";
 import "./FileExplorer.css";
 import { SearchConfig } from "../App";
+
+const EMPTY_WEB_FOLDERS: WebFolderItem[] = [];
+
+function getParentNormPath(p: string): string {
+  const norm = normalizeWinPath(p);
+  if (!norm || norm === 'my pc') return 'my pc';
+  if (/^[a-z]:\\$/.test(norm)) return 'my pc';
+  const idx = norm.lastIndexOf('\\');
+  if (idx <= 0) return 'my pc';
+  if (idx === 2 && norm[1] === ':') return norm.slice(0, 3);
+  return norm.slice(0, idx);
+}
 
 export interface SelectionStatus {
   hasSelectedFiles: boolean;
@@ -32,10 +44,12 @@ export interface FileExplorerRef {
   copy: () => void;
   paste: () => void;
   deleteSelected: () => void;
-  refresh: () => void;
+  refresh: (fullTree?: boolean) => void;
   goUp: () => void;
   navigate: (path: string) => void;
   openPowerShellManager: () => void;
+  openCurrentInNewWindow: () => void;
+  getSelectionContext: () => { workingDir: string; selectedFiles: string[] };
 }
 
 interface FileExplorerProps {
@@ -71,6 +85,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; path: string; source?: 'tree' | 'quickAccess' } | null>(null);
   const [clipboard, setClipboard] = useState<{ paths: string[]; op: 'copy' | 'move' } | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [treeRefreshSignal, setTreeRefreshSignal] = useState<TreeRefreshSignal>({ seq: 0, paths: null });
   const [sidebarWidth, setSidebarWidth] = useState(config.sidebarWidth !== undefined ? config.sidebarWidth : 260);
   const [prevSidebarWidth, setPrevSidebarWidth] = useState(config.sidebarWidth || 260);
   const [quickAccessHeight, setQuickAccessHeight] = useState(config.quickAccessHeight || 200);
@@ -80,6 +95,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   const [renamingTreePath, setRenamingTreePath] = useState<string | null>(null);
   const [renameTreeText, setRenameTreeText] = useState('');
   const [hasSystemClipboardFiles, setHasSystemClipboardFiles] = useState(false);
+  const [hasExternalClipboardFiles, setHasExternalClipboardFiles] = useState(false);
 
   // Web Folders (Box / Cloud) State
   const [webFolderEditOpen, setWebFolderEditOpen] = useState(false);
@@ -99,7 +115,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     lastDownload?: { fileName: string; targetDir: string };
   }>>({});
 
-  const webFolders = config.webFolders || [];
+  const webFolders = config.webFolders ?? EMPTY_WEB_FOLDERS;
 
   useEffect(() => {
     let unlistenState: (() => void) | null = null;
@@ -161,7 +177,12 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
           },
         };
       });
+      const dlTarget = p.targetDir;
       setRefreshTrigger((prev) => prev + 1);
+      if (dlTarget) {
+        const normSet = Array.from(new Set([normalizeWinPath(dlTarget), getParentNormPath(dlTarget)].filter(Boolean)));
+        setTreeRefreshSignal((prev) => ({ seq: prev.seq + 1, paths: normSet }));
+      }
     }).then((fn) => { unlistenDl = fn; });
 
     listen<{ label: string }>('web-folder-window-closed', (ev) => {
@@ -192,6 +213,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     };
   }, [config.webFolders]);
 
+  const prevWebFolderBadgesRef = useRef<Record<string, WebFolderBadgeInfo>>({});
   const webFolderBadges = useMemo<Record<string, WebFolderBadgeInfo>>(() => {
     const map: Record<string, WebFolderBadgeInfo> = {};
     for (const wf of webFolders) {
@@ -223,6 +245,28 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         };
       }
     }
+    const prev = prevWebFolderBadgesRef.current;
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(map);
+    if (
+      prevKeys.length === nextKeys.length &&
+      nextKeys.every((k) => {
+        const a = prev[k];
+        const b = map[k];
+        return (
+          a &&
+          a.wfName === b.wfName &&
+          a.isOpen === b.isOpen &&
+          a.uploadUnlocked === b.uploadUnlocked &&
+          a.safetyLevel === b.safetyLevel &&
+          a.isCurrentTarget === b.isCurrentTarget &&
+          a.subpathLabel === b.subpathLabel
+        );
+      })
+    ) {
+      return prev;
+    }
+    prevWebFolderBadgesRef.current = map;
     return map;
   }, [webFolders, webFolderStates]);
 
@@ -289,20 +333,72 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     open: boolean;
     title: string;
     message: string;
+    okLabel?: string;
+    cancelLabel?: string;
     resolve?: (value: boolean) => void;
   }>({ open: false, title: '', message: '' });
 
-  const showMessage = (title: string, message: string) => {
+  const showMessage = useCallback((title: string, message: string) => {
     setMsgDialogTitle(title);
     setMsgDialogMessage(message);
     setMsgDialogOpen(true);
-  };
+  }, []);
 
-  const showConfirm = (title: string, message: string) => {
+  const showConfirm = useCallback((title: string, message: string, okLabel?: string, cancelLabel?: string) => {
     return new Promise<boolean>((resolve) => {
-      setConfirmState({ open: true, title, message, resolve });
+      setConfirmState({ open: true, title, message, okLabel, cancelLabel, resolve });
     });
-  };
+  }, []);
+
+  // Windows File Explorer와의 파일 복사/이동 시 Permission Error가 발생했을 때 권한 유지/무시 선택 다이얼로그 표시
+  const confirmExternalPermissionOverride = useCallback(async (reasonMessage: string): Promise<boolean> => {
+    const promptNote = t('explorer.externalPermissionPrompt', {
+      defaultValue:
+        "This operation involves Windows File Explorer.\nDo you want to ignore MHZipy's folder permission and proceed anyway?",
+    });
+    return showConfirm(
+      `${t('explorer.permissionError', { defaultValue: 'Permission Error' })} (Windows File Explorer)`,
+      `${reasonMessage}\n\n${promptNote}`,
+      t('explorer.ignorePermissionProceed', { defaultValue: 'Ignore Permission & Proceed' }),
+      t('explorer.keepPermission', { defaultValue: 'Keep Permission (Cancel)' })
+    );
+  }, [t, showConfirm]);
+
+  const configRef = useRef(config);
+  const selectedRef = useRef(selected);
+  const clipboardRef = useRef(clipboard);
+  const renamingTreePathRef = useRef(renamingTreePath);
+  const renameTreeTextRef = useRef(renameTreeText);
+  const confirmExternalPermissionOverrideRef = useRef(confirmExternalPermissionOverride);
+  const treeStateRef = useRef<FolderTreeSharedState>({
+    activePath: selected,
+    selectedPaths,
+    renamingPath: renamingTreePath,
+  });
+  configRef.current = config;
+  selectedRef.current = selected;
+  clipboardRef.current = clipboard;
+  renamingTreePathRef.current = renamingTreePath;
+  renameTreeTextRef.current = renameTreeText;
+  confirmExternalPermissionOverrideRef.current = confirmExternalPermissionOverride;
+  treeStateRef.current.activePath = selected;
+  treeStateRef.current.selectedPaths = selectedPaths;
+  treeStateRef.current.renamingPath = renamingTreePath;
+
+  const triggerRefresh = useCallback((options?: { treePaths?: string[] | 'all'; skipList?: boolean }) => {
+    if (!options?.skipList) {
+      setRefreshTrigger((p) => p + 1);
+    }
+    const treePaths = options?.treePaths;
+    if (treePaths === 'all') {
+      setTreeRefreshSignal((prev) => ({ seq: prev.seq + 1, paths: null }));
+    } else if (Array.isArray(treePaths) && treePaths.length > 0) {
+      const normalized = Array.from(new Set(treePaths.map((p) => normalizeWinPath(p)).filter(Boolean)));
+      if (normalized.length > 0) {
+        setTreeRefreshSignal((prev) => ({ seq: prev.seq + 1, paths: normalized }));
+      }
+    }
+  }, []);
 
   const activeAllowedPaths = useMemo(() => {
     if (!filterQuickAccess) return undefined;
@@ -316,6 +412,53 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
   // Props로부터 expandedPaths 초기화 및 관리 (메모이제이션으로 불필요한 하위 트리 리렌더 방지)
   const expandedPaths = useMemo(() => new Set(config.expandedPaths || ["My PC"]), [config.expandedPaths]);
+  const expandedPathsNormalized = useMemo(() => {
+    const set = new Set<string>();
+    expandedPaths.forEach((p) => set.add(normalizeWinPath(p)));
+    return set;
+  }, [expandedPaths]);
+
+  const selectedPathsNormalized = useMemo(() => {
+    const set = new Set<string>();
+    selectedPaths.forEach((p) => set.add(normalizeWinPath(p)));
+    return set;
+  }, [selectedPaths]);
+
+  const [scrollToTarget, setScrollToTarget] = useState<{ path: string; seq: number } | null>(null);
+  const expandedPathsRef = useRef<string[]>(config.expandedPaths || ["My PC"]);
+  useEffect(() => {
+    expandedPathsRef.current = config.expandedPaths || ["My PC"];
+  }, [config.expandedPaths]);
+
+  // 지정 경로의 모든 조상 폴더를 한 번에 펼쳐서 FolderTree가 즉시 해당 위치로 이동/스크롤되도록 보장
+  const ensureAncestorsExpanded = useCallback((targetPath: string) => {
+    const ancestors = getAncestorPaths(targetPath);
+    const currentList = expandedPathsRef.current;
+    const normSet = new Set(currentList.map((p) => normalizeWinPath(p)));
+    const additions: string[] = [];
+    for (const anc of ancestors) {
+      const norm = normalizeWinPath(anc);
+      if (!normSet.has(norm)) {
+        normSet.add(norm);
+        additions.push(anc);
+      }
+    }
+    if (additions.length > 0) {
+      const nextList = [...currentList, ...additions];
+      expandedPathsRef.current = nextList;
+      onSaveConfig({ expandedPaths: nextList });
+    }
+  }, [onSaveConfig]);
+
+  const navigateAndRevealInTree = useCallback((rawPath: string) => {
+    const targetPath = cleanDisplayPath(rawPath);
+    if (!targetPath) return;
+    ensureAncestorsExpanded(targetPath);
+    setSelected(targetPath);
+    setSelectedPaths(new Set([targetPath]));
+    setScrollToTarget({ path: targetPath, seq: Date.now() });
+    if (onNavigate) onNavigate(targetPath);
+  }, [ensureAncestorsExpanded, onNavigate]);
 
   const handleColumnSettingsChange = useCallback((newSettings: { key: string; visible: boolean }[]) => {
     onSaveConfig({ columnSettings: newSettings });
@@ -335,17 +478,29 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     };
   }, []);
 
-  // 시스템 클립보드에 파일이 있는지 확인 (창 포커스 시점)
+  // 시스템 클립보드에 파일이 있는지 및 외부(Windows 탐색기) 출처인지 확인 (창 포커스 시점, 1.5초 스로틀)
   useEffect(() => {
-    const checkClipboard = async () => {
-      const paths = await invoke<string[]>('get_files_from_clipboard');
-      setHasSystemClipboardFiles(paths.length > 0);
+    let lastCheckedAt = 0;
+    const checkClipboard = async (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastCheckedAt < 1500) return;
+      lastCheckedAt = now;
+      try {
+        const info = await invoke<{ paths: string[]; op: 'copy' | 'move'; isExternal?: boolean }>('get_clipboard_files_with_op');
+        const hasFiles = (info?.paths?.length || 0) > 0;
+        setHasSystemClipboardFiles(hasFiles);
+        setHasExternalClipboardFiles(hasFiles && Boolean(info?.isExternal));
+      } catch {
+        setHasSystemClipboardFiles(false);
+        setHasExternalClipboardFiles(false);
+      }
     };
 
-    window.addEventListener('focus', checkClipboard);
-    checkClipboard(); // 초기 실행
+    const handleFocus = () => { checkClipboard(false); };
+    window.addEventListener('focus', handleFocus);
+    checkClipboard(true); // 초기 실행
 
-    return () => window.removeEventListener('focus', checkClipboard);
+    return () => window.removeEventListener('focus', handleFocus);
   }, []);
 
 
@@ -401,7 +556,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       window.dispatchEvent(new CustomEvent('mhz-file-action', { detail: { action: 'extract' } }));
     },
     newFolder: () => {
-      handleCreateFolder(selected);
+      window.dispatchEvent(new CustomEvent('mhz-file-action', { detail: { action: 'new-folder' } }));
     },
     newMdFile: () => {
       window.dispatchEvent(new CustomEvent('mhz-file-action', { detail: { action: 'new-md-file' } }));
@@ -417,16 +572,20 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       const targetPaths = filesSelected.size > 0 ? Array.from(filesSelected) : Array.from(selectedPaths);
       if (targetPaths.length > 0) handleDelete(targetPaths);
     },
-    refresh: () => {
-      setRefreshTrigger((p) => p + 1);
+    refresh: (fullTree = true) => {
+      if (fullTree) {
+        triggerRefresh({ treePaths: 'all' });
+      } else {
+        const cur = selectedRef.current;
+        const targets = cur && cur !== 'My PC' ? [cur, getParentNormPath(cur)] : ['My PC'];
+        triggerRefresh({ treePaths: targets });
+      }
     },
     goUp: () => {
       handleGoUp();
     },
     navigate: (path: string) => {
-      setSelected(path);
-      setSelectedPaths(new Set([path]));
-      if (onNavigate) onNavigate(path);
+      navigateAndRevealInTree(path);
     },
     openPowerShellManager: () => {
       const selFiles = filesSelected.size > 0 ? Array.from(filesSelected) : [];
@@ -437,6 +596,13 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         scriptFilePath: firstPs1 || '',
       });
     },
+    openCurrentInNewWindow: () => {
+      handleOpenInNewWindow(selected || 'My PC', true);
+    },
+    getSelectionContext: () => ({
+      workingDir: selected && selected !== 'My PC' ? selected : '',
+      selectedFiles: filesSelected.size > 0 ? Array.from(filesSelected) : [],
+    }),
   }));
 
   useEffect(() => {
@@ -456,18 +622,39 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   }, [filesSelected, clipboard, hasSystemClipboardFiles, selected, onSelectionStatusChange]);
 
   useEffect(() => {
+    if (!isResizing && !isResizingQuickAccess) return;
+
+    const quickAccessTop = isResizingQuickAccess && quickAccessRef.current
+      ? quickAccessRef.current.getBoundingClientRect().top
+      : 0;
+    let rafId: number | null = null;
+    let latestClientX = 0;
+    let latestClientY = 0;
+
     const handleMouseMove = (e: MouseEvent) => {
+      latestClientX = e.clientX;
+      latestClientY = e.clientY;
       if (isResizing) {
         draggedRef.current = true;
-        setSidebarWidth(Math.max(150, e.clientX));
       }
-      if (isResizingQuickAccess && quickAccessRef.current) {
-        const rect = quickAccessRef.current.getBoundingClientRect();
-        const newHeight = e.clientY - rect.top;
-        setQuickAccessHeight(Math.max(50, newHeight));
-      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (isResizing) {
+          const nextWidth = Math.max(150, latestClientX);
+          setSidebarWidth(prev => (prev === nextWidth ? prev : nextWidth));
+        }
+        if (isResizingQuickAccess && quickAccessRef.current) {
+          const nextHeight = Math.max(50, latestClientY - quickAccessTop);
+          setQuickAccessHeight(prev => (prev === nextHeight ? prev : nextHeight));
+        }
+      });
     };
     const handleMouseUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       if (isResizing) {
         setIsResizing(false);
         onSaveConfig({ sidebarWidth: sidebarWidthRef.current }); // 리사이징 종료 시 저장
@@ -478,41 +665,46 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       }
     };
 
-    if (isResizing || isResizingQuickAccess) {
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-    }
+    document.addEventListener('mousemove', handleMouseMove);
+    document.addEventListener('mouseup', handleMouseUp);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       document.removeEventListener('mousemove', handleMouseMove);
       document.removeEventListener('mouseup', handleMouseUp);
     };
   }, [isResizing, isResizingQuickAccess]);
 
-  const handleSetDefault = (path: string) => {
+  const handleSetDefault = useCallback((path: string) => {
     onSaveConfig({ defaultPath: path });
-  };
+  }, [onSaveConfig]);
 
-  const handleAddToQuickAccess = (paths: string | string[]) => {
+  const handleAddToQuickAccess = useCallback((paths: string | string[]) => {
     const list = Array.isArray(paths) ? paths : [paths];
-    const newItems = list.filter(p => !config.quickAccess.includes(p));
+    const currentQuickAccess = configRef.current.quickAccess;
+    const newItems = list.filter(p => !currentQuickAccess.includes(p));
     if (newItems.length > 0) {
-      onSaveConfig({ quickAccess: [...config.quickAccess, ...newItems] });
+      onSaveConfig({ quickAccess: [...currentQuickAccess, ...newItems] });
     }
-  };
+  }, [onSaveConfig]);
 
   const handleRemoveQuickAccess = (path: string) => {
     const newQuickAccess = config.quickAccess.filter(p => p !== path);
     onSaveConfig({ quickAccess: newQuickAccess });
   };
 
-  const handleToggleExpand = (path: string) => {
-    const next = new Set(expandedPaths);
-    if (next.has(path)) next.delete(path);
-    else next.add(path);
-    onSaveConfig({ expandedPaths: Array.from(next) });
-  };
+  const handleToggleExpand = useCallback((path: string) => {
+    const normTarget = normalizeWinPath(path);
+    const currentList = expandedPathsRef.current;
+    const existsIdx = currentList.findIndex((p) => normalizeWinPath(p) === normTarget);
+    const nextList =
+      existsIdx >= 0
+        ? currentList.filter((_, i) => i !== existsIdx)
+        : [...currentList, path];
+    expandedPathsRef.current = nextList;
+    onSaveConfig({ expandedPaths: nextList });
+  }, [onSaveConfig]);
 
-  const handleTreeSelect = (paths: string | string[], multi: boolean) => {
+  const handleTreeSelect = useCallback((paths: string | string[], multi: boolean) => {
     const pathList = Array.isArray(paths) ? paths : [paths];
     const targetPath = pathList[pathList.length - 1];
     setSelected(targetPath);
@@ -525,7 +717,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       return new Set(pathList);
     });
     setActivePane('tree');
-  };
+  }, []);
 
   // // Filter Tree 모드에서 루트가 변경되면 자동으로 펼침
   // useEffect(() => {
@@ -565,71 +757,108 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     setContextMenu(null);
   };
 
-  const handleTreeContextMenu = (e: React.MouseEvent, path: string) => {
+  const handleTreeContextMenu = useCallback((e: React.MouseEvent, path: string) => {
     e.preventDefault();
     e.stopPropagation();
     window.dispatchEvent(new CustomEvent('mhz-close-context-menu'));
     setContextMenu({ x: e.clientX, y: e.clientY, path, source: 'tree' });
-  };
+  }, []);
 
-  const handleCopy = async (paths: string[]) => {
+  const handleCopy = useCallback(async (paths: string[]) => {
     setClipboard({ paths, op: 'copy' });
+    setHasSystemClipboardFiles(paths.length > 0);
+    setHasExternalClipboardFiles(false);
     try {
-      await invoke('copy_files_to_clipboard', { paths });
+      await invoke('copy_files_to_clipboard', { paths, isCut: false });
     } catch (e) {
       console.error('Failed to copy to system clipboard:', e);
     }
-  };
+  }, []);
 
-  const handleCut = async (paths: string[]) => {
+  const handleCut = useCallback(async (paths: string[]) => {
+    const cfg = configRef.current;
     // Check permission for source paths (need delete permission)
     for (const path of paths) {
-      if (!checkPathPermission(path, config.editableFolders, config.readonlyFolders)) {
+      if (!checkPathPermission(path, cfg.editableFolders, cfg.readonlyFolders)) {
         showMessage('Permission Error', `You do not have permission to edit '${path}'.`);
         return;
       }
     }
     setClipboard({ paths, op: 'move' });
+    setHasSystemClipboardFiles(paths.length > 0);
+    setHasExternalClipboardFiles(false);
     try {
-      await invoke('copy_files_to_clipboard', { paths });
+      await invoke('copy_files_to_clipboard', { paths, isCut: true });
     } catch (e) {
       console.error('Failed to copy to system clipboard during cut:', e);
     }
-  };
+  }, [showMessage]);
 
-  const handlePaste = async (targetDir: string) => {
-    if (!checkPathPermission(targetDir, config.editableFolders, config.readonlyFolders)) {
-      showMessage('Permission Error', `You do not have write permission for '${targetDir}'.`);
-      return;
-    }
-
-    // 1. 시스템 클립보드에서 경로 가져오기
-    const systemPaths = await invoke<string[]>('get_files_from_clipboard');
+  const handlePaste = useCallback(async (targetDir: string) => {
+    const cfg = configRef.current;
+    const currentClipboard = clipboardRef.current;
+    // 1. 시스템 클립보드에서 파일 경로, 잘라내기/복사(Preferred DropEffect), 외부(Windows 탐색기) 여부를 먼저 조회
+    const clipInfo = await invoke<{ paths: string[]; op: 'copy' | 'move'; isExternal?: boolean }>('get_clipboard_files_with_op');
+    const systemPaths = clipInfo?.paths || [];
 
     if (systemPaths.length === 0) {
       console.log("[Paste Action] System clipboard is empty");
       return;
     }
 
-    // 2. 실행할 작업 결정 (기본값 'copy')
-    // 현재 인스턴스의 내부 클립보드와 경로가 일치하고 op가 'move'인 경우에만 'move'로 처리
-    let op: 'copy' | 'move' = 'copy';
+    const isFromWindowsExplorer = Boolean(clipInfo?.isExternal);
+
+    // 2. 실행할 작업 결정: Windows 클립보드의 Preferred DropEffect(잘라내기) 우선 반영 + 내부 클립보드 폴백
+    let op: 'copy' | 'move' = clipInfo.op === 'move' ? 'move' : 'copy';
     if (
-      clipboard &&
-      clipboard.op === 'move' &&
-      clipboard.paths.length === systemPaths.length &&
-      clipboard.paths.every((p, i) => p === systemPaths[i])
+      op === 'copy' &&
+      currentClipboard &&
+      currentClipboard.op === 'move' &&
+      currentClipboard.paths.length === systemPaths.length &&
+      currentClipboard.paths.every((p, i) => normalizeWinPath(p) === normalizeWinPath(systemPaths[i]))
     ) {
       op = 'move';
+    }
+
+    // 3. 권한 검사 (대상 폴더 쓰기 권한 + 이동 시 원본 경로 권한)
+    let permissionViolation: string | null = null;
+    if (!checkPathPermission(targetDir, cfg.editableFolders, cfg.readonlyFolders)) {
+      permissionViolation = `You do not have write permission for '${targetDir}'.`;
+    } else if (op === 'move') {
+      const blockedSrc = systemPaths.find(
+        (srcPath) => !checkPathPermission(srcPath, cfg.editableFolders, cfg.readonlyFolders)
+      );
+      if (blockedSrc) {
+        permissionViolation = `You do not have permission to move '${blockedSrc}'.`;
+      }
+    }
+
+    if (permissionViolation) {
+      if (isFromWindowsExplorer) {
+        // Windows File Explorer에서 복사/잘라내기한 경우에만 권한 무시 진행 여부 선택 허용
+        const proceed = await confirmExternalPermissionOverrideRef.current(permissionViolation);
+        if (!proceed) return;
+      } else {
+        showMessage('Permission Error', permissionViolation);
+        return;
+      }
     }
 
     try {
       const createdPaths = await pasteFiles(systemPaths, targetDir, op);
       if (createdPaths && createdPaths.length > 0) {
-        if (op === 'move') setClipboard(null);
-        setRefreshTrigger(p => p + 1);
+        const affectedParents = [targetDir];
+        if (op === 'move') {
+          for (const src of systemPaths) affectedParents.push(getParentNormPath(src));
+          setClipboard(null);
+          setHasSystemClipboardFiles(false);
+          setHasExternalClipboardFiles(false);
+          // 이동 완료 후 시스템 클립보드를 비워 중복 이동 방지 및 Windows 탐색기 상태 동기화
+          invoke('clear_file_clipboard').catch(() => {});
+        }
+        triggerRefresh({ treePaths: affectedParents });
         const normTarget = targetDir.replace(/[/\\]+/g, '/').toLowerCase().replace(/\/$/, '');
-        const normSelected = selected.replace(/[/\\]+/g, '/').toLowerCase().replace(/\/$/, '');
+        const normSelected = selectedRef.current.replace(/[/\\]+/g, '/').toLowerCase().replace(/\/$/, '');
         if (normTarget === normSelected) {
           setFilesSelected(new Set(createdPaths));
           setTimeout(() => {
@@ -640,11 +869,12 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     } catch (e: any) {
       showMessage('Invalid Operation', e.message);
     }
-  };
+  }, [showMessage, triggerRefresh]);
 
-  const handleDelete = async (paths: string[]) => {
+  const handleDelete = useCallback(async (paths: string[]) => {
+    const cfg = configRef.current;
     for (const path of paths) {
-      if (!checkPathPermission(path, config.editableFolders, config.readonlyFolders)) {
+      if (!checkPathPermission(path, cfg.editableFolders, cfg.readonlyFolders)) {
         showMessage('Permission Error', `You do not have permission to delete '${path}'.`);
         return;
       }
@@ -653,28 +883,43 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     if (confirmed) {
       const success = await deleteFiles(paths);
       if (success) {
-        setRefreshTrigger(p => p + 1);
+        const affectedParents = paths.map((p) => getParentNormPath(p));
+        triggerRefresh({ treePaths: affectedParents });
       }
     }
-  };
+  }, [showMessage, showConfirm, triggerRefresh]);
 
-  const handleMove = async (sourcePaths: string[], targetDir: string, op: 'move' | 'copy') => {
-    if (!checkPathPermission(targetDir, config.editableFolders, config.readonlyFolders)) {
-      showMessage('Permission Error', `You do not have write permission for '${targetDir}'.`);
-      return;
+  const handleMove = useCallback(async (sourcePaths: string[], targetDir: string, op: 'move' | 'copy', isExternal = false) => {
+    const cfg = configRef.current;
+    let permissionViolation: string | null = null;
+    if (!checkPathPermission(targetDir, cfg.editableFolders, cfg.readonlyFolders)) {
+      permissionViolation = `You do not have write permission for '${targetDir}'.`;
+    } else if (op === 'move' && !sourcePaths.every(p => checkPathPermission(p, cfg.editableFolders, cfg.readonlyFolders))) {
+      permissionViolation = `You do not have permission to edit the source files.`;
     }
-    if (op === 'move' && !sourcePaths.every(p => checkPathPermission(p, config.editableFolders, config.readonlyFolders))) {
-      showMessage('Permission Error', `You do not have permission to edit the source files.`);
-      return;
+
+    if (permissionViolation) {
+      if (isExternal) {
+        // Windows File Explorer에서 드래그 앤 드롭한 경우에만 권한 무시 진행 여부 선택 허용
+        const proceed = await confirmExternalPermissionOverrideRef.current(permissionViolation);
+        if (!proceed) return;
+      } else {
+        showMessage('Permission Error', permissionViolation);
+        return;
+      }
     }
     try {
       const createdPaths = await pasteFiles(sourcePaths, targetDir, op);
       if (createdPaths && createdPaths.length > 0) {
-        setRefreshTrigger(p => p + 1);
+        const affectedParents = [targetDir];
+        if (op === 'move') {
+          for (const src of sourcePaths) affectedParents.push(getParentNormPath(src));
+        }
+        triggerRefresh({ treePaths: affectedParents });
         // 다른 창(드래그 원본 창 등)도 목록을 갱신하도록 알림
         emit('mhz-refresh-files').catch(() => {});
         const normTarget = targetDir.replace(/[/\\]+/g, '/').toLowerCase().replace(/\/$/, '');
-        const normSelected = selected.replace(/[/\\]+/g, '/').toLowerCase().replace(/\/$/, '');
+        const normSelected = selectedRef.current.replace(/[/\\]+/g, '/').toLowerCase().replace(/\/$/, '');
         if (normTarget === normSelected) {
           setFilesSelected(new Set(createdPaths));
           setTimeout(() => {
@@ -685,37 +930,39 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     } catch (e: any) {
       showMessage('Invalid Operation', e.message);
     }
-  };
+  }, [showMessage, triggerRefresh]);
 
-  const handleStartTreeRename = (path: string, name: string) => {
+  const handleStartTreeRename = useCallback((path: string, name: string) => {
     setRenamingTreePath(path);
     setRenameTreeText(name);
-  };
+  }, []);
 
-  const handleCancelTreeRename = () => {
+  const handleCancelTreeRename = useCallback(() => {
     setRenamingTreePath(null);
     setRenameTreeText('');
-  };
+  }, []);
 
-  const handleFinishTreeRename = async () => {
-    if (!renamingTreePath) {
+  const handleFinishTreeRename = useCallback(async () => {
+    const currentRenamingPath = renamingTreePathRef.current;
+    const currentRenameText = renameTreeTextRef.current;
+    if (!currentRenamingPath) {
       handleCancelTreeRename();
       return;
     }
 
-    if (renameTreeText === '' || renameTreeText.includes('/') || renameTreeText.includes('\\')) {
+    if (currentRenameText === '' || currentRenameText.includes('/') || currentRenameText.includes('\\')) {
       showMessage('Invalid Name', 'The folder name cannot be empty or contain slashes.');
       handleCancelTreeRename();
       return;
     }
 
     try {
-      const oldPath = renamingTreePath;
-      const newPath = await join(await dirname(oldPath), renameTreeText);
+      const oldPath = currentRenamingPath;
+      const newPath = await join(await dirname(oldPath), currentRenameText);
 
       if (oldPath.toLowerCase() !== newPath.toLowerCase()) {
         await rename(oldPath, newPath);
-        setRefreshTrigger(p => p + 1);
+        triggerRefresh({ treePaths: [getParentNormPath(oldPath)] });
       }
     } catch (error) {
       console.error('Failed to rename:', error);
@@ -723,7 +970,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     } finally {
       handleCancelTreeRename();
     }
-  };
+  }, [showMessage, handleCancelTreeRename, triggerRefresh]);
 
   const handleCompress = async (paths: string[]) => {
     if (paths.length === 0) return;
@@ -735,28 +982,29 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       }
       // 백엔드(Rust)에 'compress_files' 명령어가 구현되어 있다고 가정합니다. 실제 구현된 커맨드 이름 및 파라미터에 맞게 수정해 주세요.
       await invoke('compress_files', { paths, targetDir: parentDir });
-      setRefreshTrigger(p => p + 1);
+      triggerRefresh({ treePaths: [parentDir] });
     } catch (error) {
       console.error('Compression failed:', error);
       showMessage('Compression Failed', String(error));
     }
   };
 
-  const handleExtract = async (path: string) => {
+  const handleExtract = useCallback(async (path: string) => {
     try {
       const parentDir = await dirname(path);
-      if (!checkPathPermission(parentDir, config.editableFolders, config.readonlyFolders)) {
+      const cfg = configRef.current;
+      if (!checkPathPermission(parentDir, cfg.editableFolders, cfg.readonlyFolders)) {
         showMessage('Permission Error', `You do not have permission to extract files into '${parentDir}'.`);
         return;
       }
       await invoke('extract_zip', { zipPath: path, targetDir: parentDir });
-      setRefreshTrigger(p => p + 1);
+      triggerRefresh({ treePaths: [parentDir] });
     } catch (error) {
       console.error('Extraction failed:', error);
     }
-  };
+  }, [showMessage, triggerRefresh]);
 
-  const handleOpenInNewWindow = async (targetPath: string, isDirectory?: boolean) => {
+  const handleOpenInNewWindow = useCallback(async (targetPath: string, isDirectory?: boolean) => {
     try {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
@@ -774,36 +1022,47 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       }
       // 폴더인 경우(isDirectory가 true이거나 정보가 없는 경우 기본값) urlPath를 그대로 사용
 
-      // 현재 창의 위치를 가져와서 같은 모니터에 새 창을 띄움
+      // 현재 창의 위치와 크기를 가져와서 같은 모니터에 살짝 오프셋하여 새 창을 띄움
       let posX: number | undefined;
       let posY: number | undefined;
+      let winWidth = 1280;
+      let winHeight = 960;
       try {
         const currentWin = getCurrentWindow();
-        const position = await currentWin.outerPosition();
-        posX = position.x + 50;
-        posY = position.y + 50;
+        const [position, innerSize, scaleFactor] = await Promise.all([
+          currentWin.outerPosition(),
+          currentWin.innerSize(),
+          currentWin.scaleFactor(),
+        ]);
+        const scale = scaleFactor && scaleFactor > 0 ? scaleFactor : 1;
+        posX = Math.round(position.x / scale) + 36;
+        posY = Math.round(position.y / scale) + 36;
+        winWidth = Math.max(720, Math.round(innerSize.width / scale));
+        winHeight = Math.max(520, Math.round(innerSize.height / scale));
       } catch (e) {
-        console.warn('현재 창 위치를 가져올 수 없습니다:', e);
+        console.warn('현재 창 위치/크기를 가져올 수 없습니다:', e);
       }
 
       const label = 'win_' + Math.random().toString(36).substring(2, 10);
-      const url = `index.html?path=${encodeURIComponent(urlPath)}${urlSelect}`;
+      const url = urlPath && urlPath !== 'My PC'
+        ? `index.html?path=${encodeURIComponent(urlPath)}${urlSelect}`
+        : 'index.html';
 
       new WebviewWindow(label, {
         url,
-        title: `MHZipy - ${targetPath}`,
+        title: `MHZipy - ${urlPath || 'My PC'}`,
         // 메인 창(tauri.conf.json)과 동일하게 OS 네이티브 드롭을 꺼서 HTML5 Drag&Drop(창 간 포함)이 동작하도록 함
         dragDropEnabled: false,
         // 메인 창과 동일하게 OS 기본 타이틀바를 제거하고 앱 자체 Toolbar를 헤더로 사용
         decorations: false,
-        width: 1280,
-        height: 960,
+        width: winWidth,
+        height: winHeight,
         ...(posX !== undefined && posY !== undefined ? { x: posX, y: posY } : {})
       });
     } catch (e) {
       console.error('Failed to open new window:', e);
     }
-  };
+  }, []);
 
   const handleCreateFolder = async (parentPath: string) => {
     if (!checkPathPermission(parentPath, config.editableFolders, config.readonlyFolders)) {
@@ -827,7 +1086,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       const newPath = await join(parentPath, newName);
       await mkdir(newPath);
-      setRefreshTrigger(p => p + 1);
+      triggerRefresh({ treePaths: [parentPath] });
     } catch (error) {
       console.error('Failed to create folder:', error);
     }
@@ -897,7 +1156,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
   useEffect(() => {
     const handleGlobalKeyDown = async (e: KeyboardEvent) => {
-      if (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement || contextMenu) {
+      if (e.defaultPrevented || document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement || contextMenu) {
         return;
       }
 
@@ -909,8 +1168,9 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
       }
 
       const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
 
-      if (isCtrlOrMeta && e.key.toLowerCase() === 'c') {
+      if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyC' || keyLower === 'c')) {
         e.preventDefault();
         if (activePane === 'list' && filesSelected.size > 0) {
           const paths = Array.from(filesSelected);
@@ -918,7 +1178,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         } else if (activePane === 'tree' && selectedPaths.size > 0) {
           handleCopy(Array.from(selectedPaths));
         }
-      } else if (isCtrlOrMeta && e.key.toLowerCase() === 'x') {
+      } else if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyX' || keyLower === 'x')) {
         e.preventDefault();
         if (activePane === 'list' && filesSelected.size > 0) {
           const paths = Array.from(filesSelected);
@@ -927,7 +1187,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
           const paths = Array.from(selectedPaths);
           handleCut(paths);
         }
-      } else if (isCtrlOrMeta && e.key.toLowerCase() === 'v') {
+      } else if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyV' || keyLower === 'v')) {
         e.preventDefault();
         handlePaste(selected);
       } else if (e.key === 'Delete') {
@@ -937,31 +1197,40 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         } else if (activePane === 'tree' && selectedPaths.size > 0) {
           handleDelete(Array.from(selectedPaths));
         }
-      } else if (e.altKey && e.key.toLowerCase() === 'c') {
+      } else if (e.altKey && !isCtrlOrMeta && (e.code === 'KeyC' || keyLower === 'c')) {
         e.preventDefault();
         if (activePane === 'tree' && selectedPaths.size > 0) {
           handleCompress(Array.from(selectedPaths));
         }
-      } else if (isCtrlOrMeta && e.shiftKey && e.key.toLowerCase() === 'm') {
+      } else if (isCtrlOrMeta && !e.shiftKey && !e.altKey && (e.code === 'KeyN' || keyLower === 'n')) {
+        if (currentView !== 'folder') return;
+        e.preventDefault();
+        handleOpenInNewWindow(selected || 'My PC', true);
+      } else if (isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyN' || keyLower === 'n')) {
+        if (currentView !== 'folder') return;
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('mhz-file-action', { detail: { action: 'new-folder' } }));
+      } else if (isCtrlOrMeta && e.shiftKey && !e.altKey && (e.code === 'KeyM' || keyLower === 'm')) {
+        if (currentView !== 'folder') return;
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('mhz-file-action', { detail: { action: 'new-md-file' } }));
-      } else if (e.key === 'F5' || (isCtrlOrMeta && e.key.toLowerCase() === 'r')) {
+      } else if (e.key === 'F5' || (isCtrlOrMeta && !e.shiftKey && (e.code === 'KeyR' || keyLower === 'r'))) {
         e.preventDefault();
-        setRefreshTrigger((p) => p + 1);
+        triggerRefresh({ treePaths: 'all' });
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [activePane, filesSelected, selectedPaths, selected, clipboard, config.editableFolders, config.readonlyFolders, contextMenu]);
+  }, [activePane, currentView, filesSelected, selectedPaths, selected, clipboard, config.editableFolders, config.readonlyFolders, contextMenu]);
 
-  const saveRecentFolder = (folderPath: string) => {
-    const current = config.recentOpenedFolders || [];
+  const saveRecentFolder = useCallback((folderPath: string) => {
+    const current = configRef.current.recentOpenedFolders || [];
     const filtered = current.filter((p: string) => p !== folderPath);
     const updated = [folderPath, ...filtered].slice(0, 100);
     onSaveConfig({ recentOpenedFolders: updated });
-  };
+  }, [onSaveConfig]);
 
-  const handleOpenInExplorer = async (path: string, isDirectory?: boolean) => {
+  const handleOpenInExplorer = useCallback(async (path: string, isDirectory?: boolean) => {
     try {
       if (isDirectory) {
         saveRecentFolder(path);
@@ -973,18 +1242,46 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     } catch (e) {
       console.error('Failed to open in explorer:', e);
     }
-  };
+  }, [saveRecentFolder]);
+
+  const handleSearchViewNavigate = useCallback((path: string) => {
+    setSelected(path);
+    setSelectedPaths(new Set([path]));
+    onSaveConfig({ view: 'folder' }); // 폴더 뷰로 전환
+  }, [onSaveConfig]);
+
+  const handleToggleFilterQuickAccess = useCallback((checked: boolean) => {
+    setFilterQuickAccess(checked);
+  }, []);
+
+  const handleUpdateQuickAccessPaths = useCallback((newPaths: string[]) => {
+    onSaveConfig({ quickAccess: newPaths });
+  }, [onSaveConfig]);
+
+  const handleFileListFocus = useCallback(() => {
+    setActivePane('list');
+  }, []);
+
+  const handleFileListNavigate = useCallback((path: string) => {
+    setSelected(path);
+    setSelectedPaths(new Set([path]));
+  }, []);
+
+  const handleFileListPaste = useCallback(() => {
+    handlePaste(selectedRef.current);
+  }, [handlePaste]);
+
+  const handleFileListTreeRefresh = useCallback(() => {
+    const cur = selectedRef.current;
+    triggerRefresh({ treePaths: cur ? [cur] : undefined, skipList: true });
+  }, [triggerRefresh]);
 
   const searchViewElement = (
     <div style={{ display: currentView === 'search' ? 'flex' : 'none', flex: 1, minHeight: 0, width: '100%', flexDirection: 'column' }}>
       <SearchView
         searchQuery={searchQuery || ''}
         onSearchChange={onSearchChange}
-        onNavigate={(path) => {
-          setSelected(path);
-          setSelectedPaths(new Set([path]));
-          onSaveConfig({ view: 'folder' }); // 폴더 뷰로 전환
-        }}
+        onNavigate={handleSearchViewNavigate}
         onCopy={handleCopy}
         onCut={handleCut}
         onPaste={handlePaste}
@@ -992,7 +1289,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         onExtract={handleExtract}
         onOpenInNewWindow={handleOpenInNewWindow}
         onOpenInExplorer={handleOpenInExplorer}
-        refreshTrigger={refreshTrigger}
+        refreshTrigger={0}
         quickAccess={config.quickAccess}
         searchConfig={config.search}
         columnSettings={config.columnSettings}
@@ -1025,12 +1322,9 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
               quickAccessPaths={config.quickAccess}
               selectedPath={selected}
               filterQuickAccess={filterQuickAccess}
-              onToggleFilterQuickAccess={(checked) => setFilterQuickAccess(checked)}
-              onSelectPath={(qaPath) => {
-                setSelected(qaPath);
-                setSelectedPaths(new Set([qaPath]));
-              }}
-              onUpdateQuickAccessPaths={(newPaths) => onSaveConfig({ quickAccess: newPaths })}
+              onToggleFilterQuickAccess={handleToggleFilterQuickAccess}
+              onSelectPath={navigateAndRevealInTree}
+              onUpdateQuickAccessPaths={handleUpdateQuickAccessPaths}
             />
 
             {/* 🌐 Web Folders Section */}
@@ -1449,11 +1743,16 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                 onSelect={handleTreeSelect}
                 activePath={selected}
                 selectedPaths={selectedPaths}
+                selectedPathsNormalized={selectedPathsNormalized}
                 expandedPaths={expandedPaths}
+                expandedPathsNormalized={expandedPathsNormalized}
+                scrollToTarget={scrollToTarget}
                 onToggleExpand={handleToggleExpand}
                 onMove={handleMove}
                 onContextMenu={handleTreeContextMenu}
                 refreshTrigger={refreshTrigger}
+                treeRefreshSignal={treeRefreshSignal}
+                treeStateRef={treeStateRef}
                 editableFolders={config.editableFolders}
                 readonlyFolders={config.readonlyFolders}
                 allowedPaths={activeAllowedPaths}
@@ -1472,10 +1771,12 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
             ) : (
               config.quickAccess
                 .filter(qaPath => {
-                  if (!selected.startsWith(qaPath)) return false;
-                  if (selected.length === qaPath.length) return true;
-                  const sep = selected[qaPath.length];
-                  return sep === '\\' || sep === '/';
+                  const normSel = normalizeWinPath(selected);
+                  const normQa = normalizeWinPath(qaPath);
+                  if (!normSel.startsWith(normQa)) return false;
+                  if (normSel.length === normQa.length) return true;
+                  if (normQa.endsWith('\\')) return true;
+                  return normSel[normQa.length] === '\\';
                 })
                 .sort((a, b) => b.length - a.length)
                 .slice(0, 1)
@@ -1488,11 +1789,16 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                     onSelect={handleTreeSelect}
                     activePath={selected}
                     selectedPaths={selectedPaths}
+                    selectedPathsNormalized={selectedPathsNormalized}
                     expandedPaths={expandedPaths}
+                    expandedPathsNormalized={expandedPathsNormalized}
+                    scrollToTarget={scrollToTarget}
                     onToggleExpand={handleToggleExpand}
                     onMove={handleMove}
                     onContextMenu={handleTreeContextMenu}
                     refreshTrigger={refreshTrigger}
+                    treeRefreshSignal={treeRefreshSignal}
+                    treeStateRef={treeStateRef}
                     editableFolders={config.editableFolders}
                     readonlyFolders={config.readonlyFolders}
                     allowedPaths={activeAllowedPaths}
@@ -1541,28 +1847,26 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
             path={selected}
             selectedFiles={filesSelected}
             onSelectFiles={setFilesSelected}
-            onFocus={() => setActivePane('list')}
-            onNavigate={(path) => {
-              setSelected(path);
-              setSelectedPaths(new Set([path]));
-            }}
+            onFocus={handleFileListFocus}
+            onNavigate={handleFileListNavigate}
             onCopy={handleCopy}
             onCut={handleCut}
-            onPaste={() => handlePaste(selected)}
+            onPaste={handleFileListPaste}
             onMove={handleMove}
             onDelete={handleDelete}
             onExtract={handleExtract}
             onOpenInNewWindow={handleOpenInNewWindow}
             onOpenInExplorer={handleOpenInExplorer}
             refreshTrigger={refreshTrigger}
-            onRefresh={() => setRefreshTrigger(p => p + 1)}
+            onRefresh={handleFileListTreeRefresh}
             searchQuery={searchQuery}
             editableFolders={config.editableFolders}
             readonlyFolders={config.readonlyFolders}
             columnSettings={config.columnSettings}
             clipboard={clipboard}
-            canPaste={!!clipboard && clipboard.paths.length > 0}
-            onColumnSettingsChange={(newSettings) => onSaveConfig({ columnSettings: newSettings })}
+            canPaste={canPasteVisible}
+            allowExternalPaste={hasExternalClipboardFiles}
+            onColumnSettingsChange={handleColumnSettingsChange}
             usePdfWorker={config.usePdfWorker}
             useImageViewer={config.useImageViewer}
             useVideoPlayer={config.useVideoPlayer}
@@ -1592,7 +1896,14 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                   <span>{t('contextMenu.createMarkdownFile', { defaultValue: 'Create Markdown File' })}</span>
                 </div>
                 {canPasteVisible && (
-                  <div className={`context-menu-item ${!canWriteToContextMenuPath ? 'disabled' : ''}`} onClick={canWriteToContextMenuPath ? () => handlePaste(contextMenu.path) : undefined} style={{ padding: '2px 10px' }}>
+                  <div
+                    className={`context-menu-item ${(!canWriteToContextMenuPath && !hasExternalClipboardFiles) ? 'disabled' : ''}`}
+                    onClick={(canWriteToContextMenuPath || hasExternalClipboardFiles) ? () => {
+                      setContextMenu(null);
+                      handlePaste(contextMenu.path);
+                    } : undefined}
+                    style={{ padding: '2px 10px' }}
+                  >
                     <span>{t('contextMenu.paste', { defaultValue: 'Paste' })}</span> <span className="shortcut">Ctrl+V</span>
                   </div>
                 )}
@@ -1611,7 +1922,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                 {selectedPaths.size === 1 && (
                   <div className="context-menu-item" onClick={() => handleSetDefault(contextMenu.path)} style={{ padding: '2px 10px' }}>{t('contextMenu.setAsDefaultFolder', { defaultValue: 'Set as Default Folder' })}</div>
                 )}
-                <div className="context-menu-item" onClick={() => Array.from(selectedPaths).forEach(p => handleAddToQuickAccess(p))} style={{ padding: '2px 10px' }}>
+                <div className="context-menu-item" onClick={() => handleAddToQuickAccess(Array.from(selectedPaths))} style={{ padding: '2px 10px' }}>
                   {t('contextMenu.addToQuickAccess', { defaultValue: 'Add to Quick Access' })}
                 </div>
                 <div
@@ -1753,8 +2064,8 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
             if (confirmState.resolve) confirmState.resolve(false);
             setConfirmState(prev => ({ ...prev, open: false }));
           }}
-          okLabel="Yes"
-          cancelLabel="No"
+          okLabel={confirmState.okLabel || 'Yes'}
+          cancelLabel={confirmState.cancelLabel || 'No'}
         />
       </div>
     </>

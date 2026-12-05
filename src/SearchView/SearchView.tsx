@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { stat } from '@tauri-apps/plugin-fs';
+import { useState, useEffect, useCallback, useRef, useMemo, memo } from 'react';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core'; // invoke 추가
 import { open } from '@tauri-apps/plugin-dialog';
@@ -48,6 +47,48 @@ interface FileData {
   isDirectory: boolean;
 }
 
+interface RustDirectoryEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  isFile: boolean;
+  isSymlink: boolean;
+  size: number;
+  mtime: number | null;
+  birthtime: number | null;
+  atime: number | null;
+  readonly: boolean;
+}
+
+interface SearchBatchPayload {
+  searchId: number;
+  entries: RustDirectoryEntry[];
+  scanned: number;
+}
+
+interface CancellableSearchResult {
+  entries: RustDirectoryEntry[];
+  cancelled: boolean;
+  scanned: number;
+}
+
+function toFileData(entry: RustDirectoryEntry): FileData {
+  const name = entry.name || entry.path.split(/[/\\]/).pop() || entry.path;
+  const ext = !entry.isDirectory && name.lastIndexOf('.') > 0 ? name.split('.').pop() || '' : '';
+  return {
+    name,
+    path: entry.path,
+    size: entry.size || 0,
+    extension: ext,
+    type: entry.isDirectory ? 'Folder' : (ext ? `${ext.toUpperCase()} File` : 'File'),
+    mtime: entry.mtime ? new Date(entry.mtime) : null,
+    birthtime: entry.birthtime ? new Date(entry.birthtime) : null,
+    atime: entry.atime ? new Date(entry.atime) : null,
+    readonly: Boolean(entry.readonly),
+    isDirectory: Boolean(entry.isDirectory),
+  };
+}
+
 interface FileChangePayload {
   action: 'create' | 'delete';
   path: string;
@@ -82,7 +123,7 @@ const parseSizeQuery = (input: string) => {
 
 const FILE_TYPES = ['All', 'Folder', 'Image', 'Video', 'Audio', 'Archive', 'Document', 'Code'];
 
-export default function SearchView({
+const SearchView = memo(function SearchView({
   searchQuery,
   onNavigate,
   onCopy,
@@ -111,6 +152,56 @@ export default function SearchView({
   const { t } = useTranslation();
   const [results, setResults] = useState<FileData[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchStopped, setSearchStopped] = useState(false);
+  const [scannedCount, setScannedCount] = useState(0);
+  const [submittedQuery, setSubmittedQuery] = useState<string>('');
+  const [submittedUseRegex, setSubmittedUseRegex] = useState<boolean>(false);
+  const searchRunIdRef = useRef(0);
+  const stoppedRunIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      const curId = searchRunIdRef.current;
+      searchRunIdRef.current++;
+      if (curId > 0) {
+        invoke('cancel_search', { searchId: curId }).catch(() => {});
+      }
+    };
+  }, []);
+
+  // Rust 디렉터리 검색 실시간 스트리밍 배치 수신
+  useEffect(() => {
+    let unlistenProgress: UnlistenFn | undefined;
+    listen<SearchBatchPayload>('search-progress', (event) => {
+      const payload = event.payload;
+      if (!payload || payload.searchId !== searchRunIdRef.current) return;
+      if (stoppedRunIdRef.current === payload.searchId) return;
+
+      setScannedCount(payload.scanned);
+      if (payload.entries && payload.entries.length > 0) {
+        const mapped = payload.entries.map(toFileData);
+        setResults((prev) => {
+          const seen = new Set(prev.map((item) => item.path));
+          const merged = [...prev];
+          for (const item of mapped) {
+            if (!seen.has(item.path)) {
+              seen.add(item.path);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      }
+    }).then((fn) => {
+      unlistenProgress = fn;
+    });
+
+    return () => {
+      unlistenProgress?.();
+    };
+  }, []);
   const [isIndexing, setIsIndexing] = useState(false);
   const [isIndexReady, setIsIndexReady] = useState(false); // 인덱스 준비 상태
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
@@ -181,21 +272,45 @@ export default function SearchView({
   };
 
   const applyPreset = (preset: SearchPreset) => {
-    setLocalQuery(preset.query || '');
-    setUseRegex(Boolean(preset.useRegex));
-    setSizeQuery(preset.sizeQuery || '');
-    setSelectedType(preset.type || 'All');
-    setDateAfter(preset.dateAfter || '');
-    setDateBefore(preset.dateBefore || '');
-    setSearchMode(preset.searchMode || 'directory');
+    const nextQuery = preset.query || '';
+    const nextUseRegex = Boolean(preset.useRegex);
+    const nextSizeQuery = preset.sizeQuery || '';
+    const nextType = preset.type || 'All';
+    const nextDateAfter = preset.dateAfter || '';
+    const nextDateBefore = preset.dateBefore || '';
+    const nextSearchMode = preset.searchMode || 'directory';
+    const nextDirPaths = (preset.directorySearchPaths && preset.directorySearchPaths.length > 0)
+      ? new Set(preset.directorySearchPaths)
+      : directorySearchPaths;
+
+    setLocalQuery(nextQuery);
+    setUseRegex(nextUseRegex);
+    setSizeQuery(nextSizeQuery);
+    setSelectedType(nextType);
+    setDateAfter(nextDateAfter);
+    setDateBefore(nextDateBefore);
+    setSearchMode(nextSearchMode);
     if (preset.directorySearchPaths && preset.directorySearchPaths.length > 0) {
-      setDirectorySearchPaths(new Set(preset.directorySearchPaths));
+      setDirectorySearchPaths(nextDirPaths);
     }
-    if (preset.sizeQuery || preset.type !== 'All' || preset.dateAfter || preset.dateBefore) {
+    if (nextSizeQuery || nextType !== 'All' || nextDateAfter || nextDateBefore) {
       setShowFilters(true);
     }
     setIsPresetDropdownOpen(false);
-    onSearchChange?.(preset.query || '');
+    onSearchChange?.(nextQuery);
+
+    if (nextQuery.trim()) {
+      void executeSearch({
+        query: nextQuery,
+        useRegex: nextUseRegex,
+        searchMode: nextSearchMode,
+        directorySearchPaths: nextDirPaths,
+        sizeQuery: nextSizeQuery,
+        type: nextType,
+        dateAfter: nextDateAfter,
+        dateBefore: nextDateBefore,
+      });
+    }
   };
 
   const handleOpenSaveModal = () => {
@@ -245,17 +360,33 @@ export default function SearchView({
   const updateQuery = (newQuery: string) => {
     setLocalQuery(newQuery);
     if (!newQuery || !newQuery.trim()) {
+      const prevId = searchRunIdRef.current;
+      searchRunIdRef.current++;
+      if (prevId > 0) {
+        invoke('cancel_search', { searchId: prevId }).catch(() => {});
+      }
       setIsSearching(false);
+      setSearchStopped(false);
+      setScannedCount(0);
+      setSubmittedQuery('');
       setResults([]);
+      onSearchChange?.('');
     }
-    onSearchChange?.(newQuery);
   };
 
-  // Sync prop to local state
+  // Sync prop to local state (입력값 동기화만 수행, 자동 검색 실행 안 함)
   useEffect(() => {
     setLocalQuery(searchQuery);
     if (!searchQuery || !searchQuery.trim()) {
+      const prevId = searchRunIdRef.current;
+      searchRunIdRef.current++;
+      if (prevId > 0) {
+        invoke('cancel_search', { searchId: prevId }).catch(() => {});
+      }
       setIsSearching(false);
+      setSearchStopped(false);
+      setScannedCount(0);
+      setSubmittedQuery('');
       setResults([]);
     }
   }, [searchQuery]);
@@ -393,18 +524,27 @@ export default function SearchView({
     // 파일 변경 이벤트 리스너 설정
     const setupListener = async () => {
       unlisten = await listen<FileChangePayload[]>('file-changes', (event) => {
-        // console.log('File changes received:', event.payload);
+        if (!event.payload || event.payload.length === 0) return;
+        const lowerSubmitted = submittedQuery ? submittedQuery.toLowerCase() : '';
         setResults(currentResults => {
-          let newResults = [...currentResults];
+          let nextResults: FileData[] | null = null;
           for (const change of event.payload) {
             if (change.action === 'delete') {
-              newResults = newResults.filter(r => r.path !== change.path);
+              const source: FileData[] = nextResults ?? currentResults;
+              if (source.length === 0) continue;
+              const idx = source.findIndex((r: FileData) => r.path === change.path);
+              if (idx !== -1) {
+                nextResults = source.filter((r: FileData) => r.path !== change.path);
+              }
             } else if (change.action === 'create') {
-              // 현재 검색어와 일치하는 경우에만 추가
+              // 현재 실행된 검색어와 일치하는 경우에만 추가
+              if (!lowerSubmitted) continue;
               const name = change.path.split(/[/\\]/).pop() || change.path;
-              if (localQuery && name.toLowerCase().includes(localQuery.toLowerCase())) {
+              if (name.toLowerCase().includes(lowerSubmitted)) {
+                const source: FileData[] = nextResults ?? currentResults;
                 // 중복 방지
-                if (!newResults.some(r => r.path === change.path)) {
+                if (!source.some((r: FileData) => r.path === change.path)) {
+                  if (!nextResults) nextResults = [...currentResults];
                   const ext = name.lastIndexOf('.') > 0 ? name.split('.').pop() || '' : '';
                   const newFile: FileData = {
                     name,
@@ -418,12 +558,12 @@ export default function SearchView({
                     atime: new Date(),
                     readonly: false,
                   };
-                  newResults.push(newFile);
+                  nextResults.push(newFile);
                 }
               }
             }
           }
-          return newResults;
+          return nextResults ?? currentResults;
         });
       });
     };
@@ -435,155 +575,208 @@ export default function SearchView({
       unlisten?.();
       unlistenIndexReady?.();
     }
-  }, [localQuery]); // localQuery가 변경될 때마다 리스너의 로직이 최신 검색어를 참조하도록 함
+  }, [submittedQuery]); // 실행된 검색어가 변경될 때마다 리스너의 로직이 최신 검색어를 참조하도록 함
 
-  useEffect(() => {
-    if (!localQuery || !localQuery.trim()) {
+  // 진행 중인 검색 중단 (지금까지 찾은 결과 유지)
+  const handleStopSearch = useCallback(() => {
+    const activeId = searchRunIdRef.current;
+    if (activeId <= 0) return;
+    stoppedRunIdRef.current = activeId;
+    setIsSearching(false);
+    setSearchStopped(true);
+    invoke('cancel_search', { searchId: activeId }).catch(() => {});
+  }, []);
+
+  // 명시적 검색 실행 함수 (검색 버튼 클릭 또는 Enter 키 입력 시에만 실행)
+  const executeSearch = useCallback(async (override?: {
+    query?: string;
+    useRegex?: boolean;
+    searchMode?: 'index' | 'directory';
+    directorySearchPaths?: Set<string>;
+    sizeQuery?: string;
+    type?: string;
+    dateAfter?: string;
+    dateBefore?: string;
+  }) => {
+    const rawQuery = override?.query !== undefined ? override.query : localQuery;
+    const trimmedQuery = rawQuery.trim();
+    const targetUseRegex = override?.useRegex !== undefined ? override.useRegex : useRegex;
+    const targetMode = override?.searchMode !== undefined ? override.searchMode : searchMode;
+    const targetDirPaths = override?.directorySearchPaths !== undefined ? override.directorySearchPaths : directorySearchPaths;
+    const targetSizeQuery = override?.sizeQuery !== undefined ? override.sizeQuery : sizeQuery;
+    const targetType = override?.type !== undefined ? override.type : selectedType;
+    const targetDateAfter = override?.dateAfter !== undefined ? override.dateAfter : dateAfter;
+    const targetDateBefore = override?.dateBefore !== undefined ? override.dateBefore : dateBefore;
+
+    if (!trimmedQuery) {
+      const prevId = searchRunIdRef.current;
+      searchRunIdRef.current++;
+      if (prevId > 0) invoke('cancel_search', { searchId: prevId }).catch(() => {});
+      setSubmittedQuery('');
       setResults([]);
+      setSearchStopped(false);
+      setScannedCount(0);
       setIsSearching(false);
+      onSearchChange?.('');
       return;
     }
 
-    if (searchMode === 'index' && !isIndexReady) {
-      setResults([]);
-      setIsSearching(false);
-      return;
-    }
-
-    if (searchMode === 'directory' && directorySearchPaths.size === 0) {
-      setResults([]);
-      setIsSearching(false);
-      return;
-    }
-
-    let isMounted = true;
-    setIsSearching(true);
-
-    const runSearch = async () => {
+    if (targetUseRegex) {
       try {
-        let paths: string[] = [];
-        if (searchMode === 'index') {
-          paths = await invoke<string[]>('search_mft', { query: localQuery, useRegex });
-        } else {
-          const searchRoots = getOptimalSearchRoots(Array.from(directorySearchPaths));
-          const searchPromises = searchRoots.map(p => invoke<string[]>('search_directory', { path: p, query: localQuery, useRegex }));
-          const resultsFromAllRoots = await Promise.all(searchPromises);
-          paths = Array.from(new Set(resultsFromAllRoots.flat()));
-        }
-
-        if (!isMounted) return;
-
-        // 검색 결과 제한 (성능 최적화)
-        const limitedPaths = paths.slice(0, 500);
-
-        // 경로 문자열을 FileData 객체로 변환
-        // 주의: 모든 파일에 대해 stat을 호출하면 느려질 수 있으므로 필요한 경우에만 호출하거나 비동기로 처리
-        const fileDataList = await Promise.all(limitedPaths.map(async (fullPath) => {
-          try {
-            const name = fullPath.split(/[/\\]/).pop() || fullPath;
-            const ext = name.lastIndexOf('.') > 0 ? name.split('.').pop() || '' : '';
-
-            // 파일 상세 정보 가져오기 (실패 시 기본값 사용)
-            let metadata;
-            try {
-              metadata = await stat(fullPath);
-            } catch {
-              // 파일이 없거나 접근 권한이 없는 경우
-              return {
-                name,
-                path: fullPath,
-                size: 0,
-                extension: ext,
-                type: 'Unknown',
-                mtime: null,
-                birthtime: null,
-                atime: null,
-                readonly: false,
-                isDirectory: false
-              };
-            }
-
-            return {
-              name: name,
-              path: fullPath,
-              size: metadata.size,
-              extension: ext,
-              type: metadata.isDirectory ? 'Folder' : `${ext.toUpperCase()} File`,
-              mtime: metadata.mtime ? new Date(metadata.mtime) : null,
-              birthtime: metadata.birthtime ? new Date(metadata.birthtime) : null,
-              atime: metadata.atime ? new Date(metadata.atime) : null,
-              readonly: metadata.readonly,
-              isDirectory: metadata.isDirectory,
-            };
-          } catch (e) {
-            return null;
-          }
-        }));
-
-        if (isMounted) {
-          setResults(fileDataList.filter((f): f is FileData => f !== null));
-
-          // Record in Recent Searches if there is an active search query or filter
-          if (localQuery && localQuery.trim().length >= 2) {
-            setRecentSearches(prevRecent => {
-              const currentItem: SearchPreset = {
-                id: 'rc_' + Date.now(),
-                name: localQuery.trim(),
-                query: localQuery.trim(),
-                useRegex,
-                sizeQuery,
-                type: selectedType,
-                dateAfter,
-                dateBefore,
-                searchMode,
-                directorySearchPaths: Array.from(directorySearchPaths),
-                createdAt: Date.now()
-              };
-              // Exclude duplicates with same query and filters
-              const filtered = prevRecent.filter(r =>
-                r.query !== currentItem.query ||
-                r.useRegex !== currentItem.useRegex ||
-                r.type !== currentItem.type ||
-                r.sizeQuery !== currentItem.sizeQuery
-              );
-              const updated = [currentItem, ...filtered].slice(0, 8);
-              try {
-                localStorage.setItem('mhzipy_search_recent', JSON.stringify(updated));
-              } catch {}
-              return updated;
-            });
-          }
-        }
-      } catch (e) {
-        console.error("Search failed:", e);
-      } finally {
-        if (isMounted) setIsSearching(false);
+        new RegExp(trimmedQuery, 'i');
+      } catch {
+        setRegexError('Invalid Regex');
+        return;
       }
-    };
+    }
 
-    // Debounce search slightly to avoid too many calls while typing
-    const timeoutId = setTimeout(runSearch, 300);
-    return () => {
-      isMounted = false;
-      clearTimeout(timeoutId);
-    };
-  }, [localQuery, useRegex, refreshTrigger, searchMode, directorySearchPaths, isIndexReady, quickAccess, localRefresh]);
+    if (targetMode === 'index' && !isIndexReady) {
+      setDialogState({
+        open: true,
+        title: t('search.mftIndex', { defaultValue: 'MFT Index' }),
+        message: 'MFT Index is not ready yet. Please click "Run MFT Indexing" first or switch to Folder mode.',
+      });
+      return;
+    }
+
+    if (targetMode === 'directory' && targetDirPaths.size === 0) {
+      setDialogState({
+        open: true,
+        title: t('search.folder', { defaultValue: 'Folder' }),
+        message: 'Please select at least one folder to search.',
+      });
+      return;
+    }
+
+    const prevId = searchRunIdRef.current;
+    if (prevId > 0) {
+      invoke('cancel_search', { searchId: prevId }).catch(() => {});
+    }
+
+    const runId = prevId + 1;
+    searchRunIdRef.current = runId;
+    stoppedRunIdRef.current = 0;
+
+    setSubmittedQuery(trimmedQuery);
+    setSubmittedUseRegex(targetUseRegex);
+    setSearchStopped(false);
+    setScannedCount(0);
+    setResults([]);
+    setIsSearching(true);
+    onSearchChange?.(trimmedQuery);
+
+    try {
+      let finalFiles: FileData[] = [];
+      let wasCancelled = false;
+
+      if (targetMode === 'index') {
+        const paths = await invoke<string[]>('search_mft', { query: trimmedQuery, useRegex: targetUseRegex });
+        if (!isMountedRef.current || runId !== searchRunIdRef.current) return;
+
+        if (stoppedRunIdRef.current === runId) {
+          wasCancelled = true;
+        } else {
+          const limitedPaths = paths.slice(0, 500);
+          const entries = await invoke<RustDirectoryEntry[]>('get_files_metadata', {
+            paths: limitedPaths,
+            searchId: runId,
+          });
+          if (!isMountedRef.current || runId !== searchRunIdRef.current) return;
+          finalFiles = entries.map(toFileData);
+          setScannedCount(paths.length);
+          wasCancelled = stoppedRunIdRef.current === runId;
+        }
+      } else {
+        const searchRoots = getOptimalSearchRoots(Array.from(targetDirPaths));
+        const res = await invoke<CancellableSearchResult>('search_directories_cancellable', {
+          paths: searchRoots,
+          query: trimmedQuery,
+          useRegex: targetUseRegex,
+          searchId: runId,
+        });
+        if (!isMountedRef.current || runId !== searchRunIdRef.current) return;
+        finalFiles = res.entries.map(toFileData);
+        setScannedCount(res.scanned);
+        wasCancelled = res.cancelled || stoppedRunIdRef.current === runId;
+      }
+
+      if (!isMountedRef.current || runId !== searchRunIdRef.current) return;
+
+      // 중단된 경우에도 지금까지 수집된 결과를 반영하여 표시
+      setResults(finalFiles);
+      setSearchStopped(wasCancelled);
+
+      if (!wasCancelled && trimmedQuery.length >= 2) {
+        setRecentSearches(prevRecent => {
+          const currentItem: SearchPreset = {
+            id: 'rc_' + Date.now(),
+            name: trimmedQuery,
+            query: trimmedQuery,
+            useRegex: targetUseRegex,
+            sizeQuery: targetSizeQuery,
+            type: targetType,
+            dateAfter: targetDateAfter,
+            dateBefore: targetDateBefore,
+            searchMode: targetMode,
+            directorySearchPaths: Array.from(targetDirPaths),
+            createdAt: Date.now()
+          };
+          const filtered = prevRecent.filter(r =>
+            r.query !== currentItem.query ||
+            r.useRegex !== currentItem.useRegex ||
+            r.type !== currentItem.type ||
+            r.sizeQuery !== currentItem.sizeQuery
+          );
+          const updated = [currentItem, ...filtered].slice(0, 8);
+          try {
+            localStorage.setItem('mhzipy_search_recent', JSON.stringify(updated));
+          } catch {}
+          return updated;
+        });
+      }
+    } catch (e) {
+      console.error("Search failed:", e);
+    } finally {
+      if (isMountedRef.current && runId === searchRunIdRef.current) {
+        setIsSearching(false);
+      }
+    }
+  }, [
+    localQuery,
+    useRegex,
+    searchMode,
+    directorySearchPaths,
+    sizeQuery,
+    selectedType,
+    dateAfter,
+    dateBefore,
+    isIndexReady,
+    onSearchChange,
+    t,
+  ]);
+
+  // SearchView 내부 파일 작업(삭제/이름 변경 등)으로 localRefresh가 증가한 경우에만 직전 검색어 재조회
+  useEffect(() => {
+    if (localRefresh > 0 && submittedQuery) {
+      void executeSearch({ query: submittedQuery, useRegex: submittedUseRegex });
+    }
+  }, [localRefresh]);
 
   // --- Client-Side Filtering Logic ---
   const filteredResults = useMemo(() => {
     const parsedSize = parseSizeQuery(sizeQuery);
     let regex: RegExp | null = null;
 
-    if (useRegex && localQuery) {
+    if (submittedUseRegex && submittedQuery) {
       try {
-        regex = new RegExp(localQuery, 'i');
+        regex = new RegExp(submittedQuery, 'i');
       } catch (e) {
       }
     }
 
     return results.filter(file => {
       // 1. Regex Filter (Client-side refinement)
-      if (useRegex && regex) {
+      if (submittedUseRegex && regex) {
         if (!regex.test(file.name)) return false;
       }
 
@@ -622,7 +815,7 @@ export default function SearchView({
 
       return true;
     });
-  }, [results, localQuery, useRegex, sizeQuery, selectedType, dateAfter, dateBefore]);
+  }, [results, submittedQuery, submittedUseRegex, sizeQuery, selectedType, dateAfter, dateBefore]);
 
 
   const handleSelectFolder = async () => {
@@ -908,46 +1101,118 @@ export default function SearchView({
         </div>
 
         {/* Search Input Row */}
-        <div style={{ position: 'relative' }}>
-          <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', fontSize: '1em' }}>
-            {isSearching ? '⏳' : '🔎'}
+        <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px' }}>
+          <div style={{ position: 'relative', flex: 1 }}>
+            <div style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', fontSize: '1em', pointerEvents: 'none' }}>
+              {isSearching ? '⏳' : '🔎'}
+            </div>
+            <input
+              type="text"
+              placeholder={useRegex ? t('search.placeholderRegex', "Search with Regex (e.g. ^report.*\\.pdf$)") : t('search.placeholderNormal', "Enter file name to search...")}
+              value={localQuery}
+              onChange={(e) => updateQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void executeSearch();
+                }
+              }}
+              style={{
+                width: '100%', padding: '9px 110px 9px 38px', borderRadius: '8px',
+                backgroundColor: '#1e293b',
+                color: '#f8fafc',
+                border: regexError ? '1px solid #ef4444' : '1px solid rgba(255, 255, 255, 0.12)',
+                fontSize: '0.95em', outline: 'none', transition: 'all 0.15s', boxSizing: 'border-box'
+              }}
+              onFocus={(e) => {
+                e.currentTarget.style.borderColor = regexError ? '#ef4444' : '#38bdf8';
+                e.currentTarget.style.boxShadow = regexError ? 'none' : '0 0 0 1px #38bdf8';
+              }}
+              onBlur={(e) => {
+                e.currentTarget.style.borderColor = regexError ? '#ef4444' : 'rgba(255, 255, 255, 0.12)';
+                e.currentTarget.style.boxShadow = 'none';
+              }}
+              autoFocus
+            />
+            <div style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer', backgroundColor: '#0f172a', border: '1px solid rgba(255, 255, 255, 0.08)', padding: '3px 8px', borderRadius: '5px' }}>
+                <input
+                  type="checkbox"
+                  checked={useRegex}
+                  onChange={(e) => setUseRegex(e.target.checked)}
+                  style={{ cursor: 'pointer' }}
+                />
+                <span style={{ fontSize: '0.72em', fontWeight: 'bold', color: '#38bdf8' }}>REGEX</span>
+              </label>
+              {localQuery && (
+                <button
+                  type="button"
+                  onClick={() => updateQuery('')}
+                  title={t('toolbar.clearFilter', { defaultValue: 'Clear' })}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8', fontSize: '1em', padding: '0 4px' }}
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
-          <input
-            type="text"
-            placeholder={useRegex ? t('search.placeholderRegex', "Search with Regex (e.g. ^report.*\\.pdf$)") : t('search.placeholderNormal', "Enter file name to search...")}
-            value={localQuery}
-            onChange={(e) => updateQuery(e.target.value)}
-            style={{
-              width: '100%', padding: '9px 12px 9px 38px', borderRadius: '8px',
-              backgroundColor: '#1e293b',
-              color: '#f8fafc',
-              border: regexError ? '1px solid #ef4444' : '1px solid rgba(255, 255, 255, 0.12)',
-              fontSize: '0.95em', outline: 'none', transition: 'all 0.15s', boxSizing: 'border-box'
-            }}
-            onFocus={(e) => {
-              e.currentTarget.style.borderColor = regexError ? '#ef4444' : '#38bdf8';
-              e.currentTarget.style.boxShadow = regexError ? 'none' : '0 0 0 1px #38bdf8';
-            }}
-            onBlur={(e) => {
-              e.currentTarget.style.borderColor = regexError ? '#ef4444' : 'rgba(255, 255, 255, 0.12)';
-              e.currentTarget.style.boxShadow = 'none';
-            }}
-            autoFocus
-          />
-          <div style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer', backgroundColor: '#0f172a', border: '1px solid rgba(255, 255, 255, 0.08)', padding: '3px 8px', borderRadius: '5px' }}>
-              <input
-                type="checkbox"
-                checked={useRegex}
-                onChange={(e) => setUseRegex(e.target.checked)}
-                style={{ cursor: 'pointer' }}
-              />
-              <span style={{ fontSize: '0.72em', fontWeight: 'bold', color: '#38bdf8' }}>REGEX</span>
-            </label>
-            {localQuery && (
-              <button onClick={() => updateQuery('')} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8', fontSize: '1em', padding: '0 4px' }}>✕</button>
-            )}
-          </div>
+
+          {isSearching ? (
+            <button
+              type="button"
+              onClick={handleStopSearch}
+              title={t('search.stopSearch', { defaultValue: 'Stop Search' })}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '0 18px',
+                borderRadius: '8px',
+                border: '1px solid rgba(248, 113, 113, 0.45)',
+                backgroundColor: '#dc2626',
+                color: '#ffffff',
+                fontSize: '0.9em',
+                fontWeight: '700',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                boxShadow: '0 2px 8px rgba(220, 38, 38, 0.38)',
+                transition: 'all 0.15s'
+              }}
+            >
+              <span>⏹</span>
+              <span>{t('search.stopButton', { defaultValue: 'Stop' })}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void executeSearch()}
+              disabled={!localQuery.trim() || !!regexError}
+              title={t('search.pressSearchHint', { defaultValue: 'Click Search or press Enter to search' })}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '0 18px',
+                borderRadius: '8px',
+                border: 'none',
+                backgroundColor: (!localQuery.trim() || !!regexError) ? '#334155' : '#2563eb',
+                color: (!localQuery.trim() || !!regexError) ? '#94a3b8' : '#ffffff',
+                fontSize: '0.9em',
+                fontWeight: '700',
+                cursor: (!localQuery.trim() || !!regexError) ? 'not-allowed' : 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                boxShadow: (!localQuery.trim() || !!regexError) ? 'none' : '0 2px 8px rgba(37, 99, 235, 0.35)',
+                transition: 'all 0.15s'
+              }}
+            >
+              <span>🔍</span>
+              <span>{t('search.searchButton', { defaultValue: 'Search' })}</span>
+            </button>
+          )}
         </div>
 
         {regexError && (
@@ -1082,14 +1347,46 @@ export default function SearchView({
             <span>
               {isSearching ? (
                 <span style={{ color: '#38bdf8', fontWeight: '600' }}>
-                  🔍 {t('search.searchingFor', { defaultValue: 'Searching for' })} <span style={{ fontStyle: 'italic' }}>"{localQuery}"</span>...
+                  🔍 {t('search.searchingFor', { defaultValue: 'Searching for' })} <span style={{ fontStyle: 'italic' }}>"{submittedQuery}"</span>...{' '}
+                  <span style={{ color: '#cbd5e1', fontWeight: '500' }}>
+                    ({filteredResults.length} {t('search.items', { defaultValue: 'items' })}
+                    {scannedCount > 0 ? ` · ${scannedCount.toLocaleString()} ${t('search.scanned', { defaultValue: 'scanned' })}` : ''})
+                  </span>
                 </span>
               ) : (
                 <>
-                  {localQuery ? (
-                    <>✅ {t('search.searchResults', { defaultValue: 'Search results:' })} <span style={{ fontWeight: 'bold', color: '#38bdf8' }}>{filteredResults.length}</span> {t('search.items', { defaultValue: 'items' })}</>
+                  {submittedQuery ? (
+                    searchStopped ? (
+                      <>
+                        <span style={{ color: '#f59e0b', fontWeight: '700' }}>
+                          ⏹ {t('search.searchStopped', { defaultValue: 'Search stopped' })}
+                        </span>
+                        {' — '}
+                        {t('search.partialResults', { defaultValue: 'Found so far:' })}{' '}
+                        <span style={{ fontWeight: 'bold', color: '#38bdf8' }}>{filteredResults.length}</span> {t('search.items', { defaultValue: 'items' })}
+                        {scannedCount > 0 && (
+                          <span style={{ marginLeft: '6px', fontSize: '0.88em', color: '#64748b' }}>
+                            ({scannedCount.toLocaleString()} {t('search.scanned', { defaultValue: 'scanned' })})
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        ✅ {t('search.searchResults', { defaultValue: 'Search results:' })} <span style={{ fontWeight: 'bold', color: '#38bdf8' }}>{filteredResults.length}</span> {t('search.items', { defaultValue: 'items' })}
+                        {scannedCount > 0 && (
+                          <span style={{ marginLeft: '6px', fontSize: '0.88em', color: '#64748b' }}>
+                            ({scannedCount.toLocaleString()} {t('search.scanned', { defaultValue: 'scanned' })})
+                          </span>
+                        )}
+                        {localQuery.trim() && localQuery.trim() !== submittedQuery && (
+                          <span style={{ marginLeft: '8px', fontSize: '0.85em', color: '#94a3b8' }}>
+                            ({t('search.pressSearchHint', { defaultValue: 'Click Search or press Enter to search' })})
+                          </span>
+                        )}
+                      </>
+                    )
                   ) : (
-                    t('search.enterQuery', { defaultValue: 'Enter a query to start searching' })
+                    t('search.pressSearchHint', { defaultValue: 'Enter a query and click Search (or press Enter)' })
                   )}
                 </>
               )}
@@ -1132,8 +1429,8 @@ export default function SearchView({
             </button>
           )}
         </div>
-        <div style={{ flex: 1, minHeight: 0, opacity: isSearching ? 0.5 : 1, transition: 'opacity 0.2s', overflowY: 'auto' }}>
-          {(!localQuery && recentOpenedFolders && recentOpenedFolders.length > 0) ? (
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+          {(!submittedQuery && !isSearching && recentOpenedFolders && recentOpenedFolders.length > 0) ? (
             <div style={{ padding: '20px' }}>
               <h3 style={{ margin: '0 0 16px 0', color: '#f8fafc', fontSize: '1.05em', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 🕒 Recent Folders
@@ -1336,4 +1633,6 @@ export default function SearchView({
       )}
     </div>
   );
-}
+});
+
+export default SearchView;

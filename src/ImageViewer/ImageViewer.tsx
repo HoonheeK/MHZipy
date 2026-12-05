@@ -237,6 +237,10 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ initialFilePath }) => 
     setZoomMode('fit');
   }, []);
 
+  const handleToggleFilmstrip = useCallback(() => {
+    setIsFilmstripOpen((prev) => !prev);
+  }, []);
+
   // 회전 및 반전 핸들러
   const handleRotateCW = useCallback(() => {
     setRotation((r) => (r + 90) % 360);
@@ -559,7 +563,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ initialFilePath }) => 
         currentIndex={currentIndex}
         onSelectImage={handleSelectImage}
         isOpen={isFilmstripOpen}
-        onToggleOpen={() => setIsFilmstripOpen(!isFilmstripOpen)}
+        onToggleOpen={handleToggleFilmstrip}
       />
 
       {/* 5. Status Bar */}

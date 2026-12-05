@@ -540,6 +540,31 @@
   color: #ffffff;
 }
 
+.tb-address-action-btn {
+  background: transparent;
+  border: none;
+  color: var(--tb-text-muted);
+  cursor: pointer;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.tb-address-action-btn:hover {
+  background: rgba(56, 189, 248, 0.18);
+  color: #38bdf8;
+}
+
+.tb-address-action-btn:active {
+  transform: scale(0.94);
+}
+
 /* 4. View Switcher Segmented Control */
 .tb-view-switch {
   display: flex;

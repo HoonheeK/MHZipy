@@ -5,6 +5,74 @@ import { getDragPayload, consumeDragPayload, resolveExternalDropPaths, decideExt
 
 const folderNameCollator = new Intl.Collator(undefined, { numeric: true });
 
+export function normalizeWinPath(p: string): string {
+  if (!p) return '';
+  if (p === 'My PC') return 'my pc';
+  let norm = p.trim().replace(/\//g, '\\');
+  // 드라이브 루트(예: C:\)가 아닌 경우 끝의 백슬래시 제거
+  while (norm.length > 3 && norm.endsWith('\\')) {
+    norm = norm.slice(0, -1);
+  }
+  if (/^[a-zA-Z]:$/.test(norm)) {
+    norm += '\\';
+  }
+  return norm.toLowerCase();
+}
+
+export function cleanDisplayPath(p: string): string {
+  if (!p) return '';
+  if (p === 'My PC') return 'My PC';
+  let cleaned = p.trim().replace(/\//g, '\\');
+  while (cleaned.length > 3 && cleaned.endsWith('\\')) {
+    cleaned = cleaned.slice(0, -1);
+  }
+  if (/^[a-zA-Z]:$/.test(cleaned)) {
+    cleaned += '\\';
+  }
+  return cleaned;
+}
+
+export function getAncestorPaths(targetPath: string): string[] {
+  const cleaned = cleanDisplayPath(targetPath);
+  if (!cleaned || cleaned === 'My PC') return ['My PC'];
+
+  const ancestors: string[] = ['My PC'];
+
+  // Windows 드라이브 경로 (예: C:\Users\foo\bar)
+  if (/^[a-zA-Z]:\\/.test(cleaned)) {
+    const driveRoot = cleaned.slice(0, 3); // e.g. "C:\\"
+    if (cleaned.length > 3) {
+      ancestors.push(driveRoot);
+      const restParts = cleaned.slice(3).split('\\').filter(Boolean);
+      let acc = driveRoot.slice(0, 2); // "C:"
+      // 자기 자신(마지막 세그먼트)을 제외한 조상 경로들만 추가
+      for (let i = 0; i < restParts.length - 1; i++) {
+        acc += '\\' + restParts[i];
+        ancestors.push(acc);
+      }
+    }
+    return ancestors;
+  }
+
+  // UNC 경로 (예: \\server\share\a\b)
+  if (cleaned.startsWith('\\\\')) {
+    const parts = cleaned.slice(2).split('\\').filter(Boolean);
+    if (parts.length >= 2) {
+      let acc = `\\\\${parts[0]}\\${parts[1]}`;
+      if (parts.length > 2) {
+        ancestors.push(acc);
+        for (let i = 2; i < parts.length - 1; i++) {
+          acc += '\\' + parts[i];
+          ancestors.push(acc);
+        }
+      }
+    }
+    return ancestors;
+  }
+
+  return ancestors;
+}
+
 function isSameFolderList(
   prev: { name: string; path: string }[],
   next: { name: string; path: string }[]
@@ -25,16 +93,99 @@ export interface WebFolderBadgeInfo {
   subpathLabel?: string;
 }
 
+export interface TreeRefreshSignal {
+  seq: number;
+  // null = full tree refresh (explicit F5 / Toolbar Refresh / cross-window broadcast)
+  // string[] = normalized folder paths whose direct children should re-read
+  paths: string[] | null;
+}
+
+export interface FolderTreeSharedState {
+  activePath: string;
+  selectedPaths: Set<string>;
+  renamingPath: string | null;
+}
+
+function isSubtreeMatch(normAncestor: string, normTarget: string): boolean {
+  if (!normAncestor || !normTarget) return false;
+  if (normAncestor === 'my pc') return true;
+  if (normTarget === normAncestor) return true;
+  if (normAncestor.endsWith('\\')) return normTarget.startsWith(normAncestor);
+  return normTarget.startsWith(normAncestor + '\\');
+}
+
+function subtreeSetDiffers(
+  normSelf: string,
+  prevSet?: Set<string>,
+  nextSet?: Set<string>
+): boolean {
+  if (prevSet === nextSet) return false;
+  if (prevSet) {
+    for (const p of prevSet) {
+      if (isSubtreeMatch(normSelf, p) && (!nextSet || !nextSet.has(p))) {
+        return true;
+      }
+    }
+  }
+  if (nextSet) {
+    for (const p of nextSet) {
+      if (isSubtreeMatch(normSelf, p) && (!prevSet || !prevSet.has(p))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function subtreeClipboardAffected(
+  normSelf: string,
+  clipboard?: { paths: string[]; op: 'copy' | 'move' } | null
+): boolean {
+  if (!clipboard || clipboard.op !== 'move') return false;
+  for (const p of clipboard.paths) {
+    if (isSubtreeMatch(normSelf, normalizeWinPath(p))) return true;
+  }
+  return false;
+}
+
+function subtreeBadgesDiffer(
+  normSelf: string,
+  prevBadges?: Record<string, WebFolderBadgeInfo>,
+  nextBadges?: Record<string, WebFolderBadgeInfo>
+): boolean {
+  if (prevBadges === nextBadges) return false;
+  if (prevBadges) {
+    for (const key of Object.keys(prevBadges)) {
+      if (isSubtreeMatch(normSelf, normalizeWinPath(key))) {
+        if (!nextBadges || nextBadges[key] !== prevBadges[key]) return true;
+      }
+    }
+  }
+  if (nextBadges) {
+    for (const key of Object.keys(nextBadges)) {
+      if (isSubtreeMatch(normSelf, normalizeWinPath(key))) {
+        if (!prevBadges || prevBadges[key] !== nextBadges[key]) return true;
+      }
+    }
+  }
+  return false;
+}
+
 interface FolderTreeProps {
   path: string;
   name: string;
   onSelect: (paths: string | string[], multi: boolean) => void;
   activePath?: string | null;
   selectedPaths: Set<string>;
+  selectedPathsNormalized?: Set<string>;
   expandedPaths: Set<string>;
+  expandedPathsNormalized?: Set<string>;
+  scrollToTarget?: { path: string; seq: number } | null;
   onToggleExpand: (path: string) => void;
-  onMove: (sourcePaths: string[], targetDir: string, op: 'move' | 'copy') => void;
+  onMove: (sourcePaths: string[], targetDir: string, op: 'move' | 'copy', isExternal?: boolean) => void;
   refreshTrigger?: number;
+  treeRefreshSignal?: TreeRefreshSignal;
+  treeStateRef?: React.RefObject<FolderTreeSharedState>;
   onContextMenu?: (e: React.MouseEvent, path: string) => void;
   clipboard?: { paths: string[]; op: 'copy' | 'move' } | null;
   editableFolders?: string[];
@@ -52,18 +203,136 @@ interface FolderTreeProps {
   depth?: number;
 }
 
-const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, selectedPaths, expandedPaths, onToggleExpand, onMove, refreshTrigger, onContextMenu, clipboard, editableFolders, readonlyFolders, allowedPaths, renamingPath, onStartRename, onFinishRename, onCancelRename, renameText, onRenameTextChange, showMessage, webFolderBadges, isRoot: _isRoot, depth = 0 }: FolderTreeProps) {
-  const isAncestorOf = (ancestor: string, descendant: string) => {
-    if (!descendant.startsWith(ancestor)) return false;
-    if (descendant.length === ancestor.length) return true;
+function areFolderTreePropsEqual(prev: FolderTreeProps, next: FolderTreeProps): boolean {
+  if (
+    prev.path !== next.path ||
+    prev.name !== next.name ||
+    prev.depth !== next.depth ||
+    prev.isRoot !== next.isRoot ||
+    prev.allowedPaths !== next.allowedPaths ||
+    prev.editableFolders !== next.editableFolders ||
+    prev.readonlyFolders !== next.readonlyFolders ||
+    prev.onSelect !== next.onSelect ||
+    prev.onToggleExpand !== next.onToggleExpand ||
+    prev.onMove !== next.onMove ||
+    prev.onContextMenu !== next.onContextMenu ||
+    prev.onStartRename !== next.onStartRename ||
+    prev.onFinishRename !== next.onFinishRename ||
+    prev.onCancelRename !== next.onCancelRename ||
+    prev.onRenameTextChange !== next.onRenameTextChange ||
+    prev.showMessage !== next.showMessage ||
+    prev.treeStateRef !== next.treeStateRef
+  ) {
+    return false;
+  }
 
-    const ancestorHasSlash = ancestor.endsWith('\\') || ancestor.endsWith('/');
-    if (ancestorHasSlash) {
-      return true;
+  const normSelf = normalizeWinPath(next.path);
+
+  const prevExp = prev.expandedPathsNormalized
+    ? prev.expandedPathsNormalized.has(normSelf)
+    : prev.expandedPaths.has(next.path);
+  const nextExp = next.expandedPathsNormalized
+    ? next.expandedPathsNormalized.has(normSelf)
+    : next.expandedPaths.has(next.path);
+  if (prevExp !== nextExp) return false;
+
+  const prevSel = prev.selectedPathsNormalized
+    ? prev.selectedPathsNormalized.has(normSelf)
+    : prev.selectedPaths.has(next.path);
+  const nextSel = next.selectedPathsNormalized
+    ? next.selectedPathsNormalized.has(normSelf)
+    : next.selectedPaths.has(next.path);
+  if (prevSel !== nextSel) return false;
+
+  const prevCut = prev.clipboard?.op === 'move' && prev.clipboard.paths.includes(next.path);
+  const nextCut = next.clipboard?.op === 'move' && next.clipboard.paths.includes(next.path);
+  if (prevCut !== nextCut) return false;
+
+  const prevRenSelf = prev.renamingPath === next.path;
+  const nextRenSelf = next.renamingPath === next.path;
+  if (prevRenSelf !== nextRenSelf) return false;
+  if (nextRenSelf && prev.renameText !== next.renameText) return false;
+
+  const prevScrollSelf = prev.scrollToTarget && normalizeWinPath(prev.scrollToTarget.path) === normSelf
+    ? prev.scrollToTarget.seq
+    : 0;
+  const nextScrollSelf = next.scrollToTarget && normalizeWinPath(next.scrollToTarget.path) === normSelf
+    ? next.scrollToTarget.seq
+    : 0;
+  if (prevScrollSelf !== nextScrollSelf) return false;
+
+  const badgeKey = next.path.replace(/[\\/]+$/, '').toLowerCase();
+  if (prev.webFolderBadges?.[badgeKey] !== next.webFolderBadges?.[badgeKey]) return false;
+
+  // 접혀있는 노드는 자식이 렌더링되지 않으므로, activePath 자동 펼침 조건 외에는 리렌더 불필요
+  if (!nextExp) {
+    if (next.activePath && next.activePath !== prev.activePath) {
+      const nextActiveNorm = normalizeWinPath(next.activePath);
+      if (normSelf === 'my pc' || (nextActiveNorm !== normSelf && isSubtreeMatch(normSelf, nextActiveNorm))) {
+        return false;
+      }
     }
+    return true;
+  }
 
-    const sep = descendant[ancestor.length];
-    return sep === '\\' || sep === '/';
+  // 펼쳐진 노드는 하위 서브트리에 영향을 주는 변경만 전파
+  if (prev.treeRefreshSignal !== next.treeRefreshSignal) {
+    if (!next.treeRefreshSignal || next.treeRefreshSignal.paths === null) return false;
+    for (const targetNorm of next.treeRefreshSignal.paths) {
+      if (isSubtreeMatch(normSelf, targetNorm)) return false;
+    }
+  } else if (prev.treeRefreshSignal === undefined && prev.refreshTrigger !== next.refreshTrigger) {
+    return false;
+  }
+
+  if (subtreeSetDiffers(normSelf, prev.selectedPathsNormalized, next.selectedPathsNormalized)) {
+    return false;
+  }
+  if (subtreeSetDiffers(normSelf, prev.expandedPathsNormalized, next.expandedPathsNormalized)) {
+    return false;
+  }
+
+  if (prev.activePath !== next.activePath && next.activePath) {
+    if (isSubtreeMatch(normSelf, normalizeWinPath(next.activePath))) return false;
+  }
+
+  if (prev.scrollToTarget !== next.scrollToTarget && next.scrollToTarget) {
+    if (isSubtreeMatch(normSelf, normalizeWinPath(next.scrollToTarget.path))) return false;
+  }
+
+  if (prev.renamingPath !== next.renamingPath) {
+    if (
+      (prev.renamingPath && isSubtreeMatch(normSelf, normalizeWinPath(prev.renamingPath))) ||
+      (next.renamingPath && isSubtreeMatch(normSelf, normalizeWinPath(next.renamingPath)))
+    ) {
+      return false;
+    }
+  } else if (next.renamingPath && prev.renameText !== next.renameText) {
+    if (isSubtreeMatch(normSelf, normalizeWinPath(next.renamingPath))) return false;
+  }
+
+  if (prev.clipboard !== next.clipboard) {
+    if (subtreeClipboardAffected(normSelf, prev.clipboard) || subtreeClipboardAffected(normSelf, next.clipboard)) {
+      return false;
+    }
+  }
+
+  if (subtreeBadgesDiffer(normSelf, prev.webFolderBadges, next.webFolderBadges)) {
+    return false;
+  }
+
+  return true;
+}
+
+const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, selectedPaths, selectedPathsNormalized, expandedPaths, expandedPathsNormalized, scrollToTarget, onToggleExpand, onMove, refreshTrigger, treeRefreshSignal, treeStateRef, onContextMenu, clipboard, editableFolders, readonlyFolders, allowedPaths, renamingPath, onStartRename, onFinishRename, onCancelRename, renameText, onRenameTextChange, showMessage, webFolderBadges, isRoot: _isRoot, depth = 0 }: FolderTreeProps) {
+  const isAncestorOf = (ancestor: string, descendant: string) => {
+    const normAnc = normalizeWinPath(ancestor);
+    const normDesc = normalizeWinPath(descendant);
+    if (!normAnc || !normDesc) return false;
+    if (!normDesc.startsWith(normAnc)) return false;
+    if (normDesc.length === normAnc.length) return true;
+    if (normAnc.endsWith('\\')) return true;
+    return normDesc[normAnc.length] === '\\';
   };
 
   if (allowedPaths && path !== 'My PC' && !allowedPaths.some(allowed => isAncestorOf(path, allowed) || isAncestorOf(allowed, path))) {
@@ -72,40 +341,53 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
   const [subFolders, setSubFolders] = useState<{ name: string; path: string }[]>([]);
   const nodeRef = useRef<HTMLDivElement>(null);
 
-  const isExpanded = expandedPaths.has(path);
-  const isSelected = selectedPaths.has(path);
+  const normalizedSelf = normalizeWinPath(path);
+  const isExpanded = expandedPathsNormalized
+    ? expandedPathsNormalized.has(normalizedSelf)
+    : expandedPaths.has(path);
+  const isSelected = selectedPathsNormalized
+    ? selectedPathsNormalized.has(normalizedSelf)
+    : selectedPaths.has(path);
   const isEditable = checkPathPermission(path, editableFolders, readonlyFolders);
   const isCut = clipboard?.op === 'move' && clipboard.paths.includes(path);
+  const scrollTargetSeq = scrollToTarget && normalizeWinPath(scrollToTarget.path) === normalizedSelf
+    ? scrollToTarget.seq
+    : 0;
 
   useEffect(() => {
-    if (isSelected && nodeRef.current) {
+    if ((isSelected || scrollTargetSeq > 0) && nodeRef.current) {
       const timer = setTimeout(() => {
         if (!nodeRef.current) return;
         
         // 현재 포커스된 요소가 이 경로를 가진 폴더 노드인 경우 (마우스 클릭 또는 방향키 이동)
-        // 브라우저가 포커스 이동 시 자동으로 스크롤하므로 수동 스크롤을 생략합니다.
+        // 단, Quick Access 등에서 명시적 스크롤 요청(scrollTargetSeq)이 온 경우에는 스크롤 수행
         const activeEl = document.activeElement as HTMLElement;
-        if (activeEl && activeEl.classList.contains('folder-tree-node') && activeEl.dataset.path === path) {
+        if (!scrollTargetSeq && activeEl && activeEl.classList.contains('folder-tree-node') && normalizeWinPath(activeEl.dataset.path || '') === normalizedSelf) {
           return;
         }
 
         // 동일한 경로를 가진 모든 노드를 찾습니다 (예: OneDrive가 루트 및 C드라이브 하위에 모두 존재하는 경우)
         const allNodes = document.querySelectorAll('.folder-tree-node');
         const nodesForPath = Array.from(allNodes).filter(
-          (node) => (node as HTMLElement).dataset.path === path
+          (node) => normalizeWinPath((node as HTMLElement).dataset.path || '') === normalizedSelf
         );
         
         // 화면이 위아래로 튀는 현상을 방지하기 위해 중복된 노드 중 첫 번째 노드만 스크롤합니다.
         if (nodesForPath.length > 0 && nodesForPath[0] === nodeRef.current) {
-          nodeRef.current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          // sticky 상위 폴더 헤더에 가려지지 않도록 center 정렬로 선명하게 노출
+          nodeRef.current.scrollIntoView({
+            block: scrollTargetSeq > 0 ? 'center' : 'nearest',
+            inline: 'nearest',
+            behavior: scrollTargetSeq > 0 ? 'smooth' : 'auto',
+          });
         }
-      }, 50);
+      }, 60);
 
       return () => clearTimeout(timer);
     }
-  }, [isSelected, path]);
+  }, [isSelected, path, normalizedSelf, scrollTargetSeq]);
 
-  // activePath가 변경되면 해당 경로의 부모 폴더들을 자동으로 펼침
+  // activePath가 변경되면 해당 경로의 부모 폴더들을 자동으로 펼침 (대소문자/슬래시 정규화 적용)
   useEffect(() => {
     if (!activePath) return;
 
@@ -115,72 +397,92 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
       return;
     }
 
-    // 현재 폴더가 activePath의 조상 폴더인 경우 펼침
-    if (activePath.startsWith(path) && activePath !== path) {
-      const charAfterPath = activePath[path.length];
-      const isBoundary = path.endsWith('\\') || path.endsWith('/') || charAfterPath === '\\' || charAfterPath === '/';
-
-      if (isBoundary && !isExpanded) {
+    // 현재 폴더가 activePath의 진조상 폴더인 경우 펼침
+    const normActive = normalizeWinPath(activePath);
+    if (normActive !== normalizedSelf && isAncestorOf(path, activePath)) {
+      if (!isExpanded) {
         onToggleExpand(path);
       }
     }
-  }, [activePath, path, isExpanded, onToggleExpand]);
+  }, [activePath, path, normalizedSelf, isExpanded, onToggleExpand]);
+
+  const lastLoadKeyRef = useRef<{ path: string; allowedPaths: string[] | undefined; seq: number } | null>(null);
 
   useEffect(() => {
-    let isMounted = true;
-    if (isExpanded) {
-      const loadSubFolders = async () => {
-        try {
-          if (path === 'My PC') {
-            try {
-              const drives = await invoke<string[]>('get_available_drives');
-              const validDrives = drives.map((drive) => {
-                let name = drive;
-                if (drive.toLowerCase().includes('onedrive')) {
-                  name = drive.replace(/[/\\]$/, '').split(/[/\\]/).pop() || 'OneDrive';
-                } else if (drive.endsWith(':\\') || drive.endsWith(':/')) {
-                  name = `Local Disk (${drive.replace(/[\\/]$/, '')})`;
-                }
-                return { name, path: drive };
-              });
-
-              if (isMounted) {
-                let finalDrives = validDrives;
-                if (allowedPaths && allowedPaths.length > 0) {
-                  // 필터링이 활성화된 경우 상위 조상 폴더(드라이브 등)를 거치지 않고, 
-                  // 선택된 폴더들을 직접 'My PC'의 직속 하위로 렌더링합니다.
-                  finalDrives = allowedPaths.map(p => ({
-                    name: p.replace(/[/\\]$/, '').split(/[/\\]/).pop() || p,
-                    path: p
-                  }));
-                }
-                setSubFolders((prev) => (isSameFolderList(prev, finalDrives) ? prev : finalDrives));
-              }
-            } catch (e) {
-              console.error('Failed to get drives:', e);
-            }
-            return;
-          }
-
-          // 경량 하위 폴더 전용 커맨드 사용 (파일 제외 및 개별 stat/metadata 생략)
-          const folders = await invoke<{ name: string; path: string }[]>('read_subdirectories', { path });
-          if (!isMounted) return;
-
-          // 이름순 정렬
-          folders.sort((a, b) => folderNameCollator.compare(a.name, b.name));
-          setSubFolders((prev) => (isSameFolderList(prev, folders) ? prev : folders));
-        } catch (error) {
-          if (isMounted) {
-            console.error(`Failed to read directory ${path}:`, error);
-          }
-        }
-      };
-      loadSubFolders();
+    if (!isExpanded) {
+      lastLoadKeyRef.current = null;
+      return;
     }
+
+    const currentSeq = treeRefreshSignal ? treeRefreshSignal.seq : (refreshTrigger ?? 0);
+    const prev = lastLoadKeyRef.current;
+    const isInitialOrPathChange = !prev || prev.path !== path || prev.allowedPaths !== allowedPaths;
+    const isTargetedRefresh =
+      !isInitialOrPathChange &&
+      prev.seq !== currentSeq &&
+      (treeRefreshSignal
+        ? (treeRefreshSignal.paths === null || treeRefreshSignal.paths.includes(normalizedSelf))
+        : true);
+
+    if (!isInitialOrPathChange && !isTargetedRefresh) {
+      return;
+    }
+
+    let isMounted = true;
+    const loadSubFolders = async () => {
+      try {
+        if (path === 'My PC') {
+          try {
+            const drives = await invoke<string[]>('get_available_drives');
+            const validDrives = drives.map((drive) => {
+              let name = drive;
+              if (drive.toLowerCase().includes('onedrive')) {
+                name = drive.replace(/[/\\]$/, '').split(/[/\\]/).pop() || 'OneDrive';
+              } else if (drive.endsWith(':\\') || drive.endsWith(':/')) {
+                name = `Local Disk (${drive.replace(/[\\/]$/, '')})`;
+              }
+              return { name, path: drive };
+            });
+
+            if (isMounted) {
+              lastLoadKeyRef.current = { path, allowedPaths, seq: currentSeq };
+              let finalDrives = validDrives;
+              if (allowedPaths && allowedPaths.length > 0) {
+                // 필터링이 활성화된 경우 상위 조상 폴더(드라이브 등)를 거치지 않고,
+                // 선택된 폴더들을 직접 'My PC'의 직속 하위로 렌더링합니다.
+                finalDrives = allowedPaths.map(p => ({
+                  name: p.replace(/[/\\]$/, '').split(/[/\\]/).pop() || p,
+                  path: p
+                }));
+              }
+              setSubFolders((prevList) => (isSameFolderList(prevList, finalDrives) ? prevList : finalDrives));
+            }
+          } catch (e) {
+            console.error('Failed to get drives:', e);
+          }
+          return;
+        }
+
+        // 경량 하위 폴더 전용 커맨드 사용 (파일 제외 및 개별 stat/metadata 생략)
+        const folders = await invoke<{ name: string; path: string }[]>('read_subdirectories', { path });
+        if (!isMounted) return;
+
+        lastLoadKeyRef.current = { path, allowedPaths, seq: currentSeq };
+        // 이름순 정렬
+        folders.sort((a, b) => folderNameCollator.compare(a.name, b.name));
+        setSubFolders((prevList) => (isSameFolderList(prevList, folders) ? prevList : folders));
+      } catch (error) {
+        if (isMounted) {
+          console.error(`Failed to read directory ${path}:`, error);
+        }
+      }
+    };
+    loadSubFolders();
+
     return () => {
       isMounted = false;
     };
-  }, [isExpanded, path, refreshTrigger, allowedPaths]);
+  }, [isExpanded, path, normalizedSelf, refreshTrigger, treeRefreshSignal, allowedPaths]);
 
   const getRangePaths = (start: string, end: string): string[] => {
     const nodes = Array.from(document.querySelectorAll<HTMLElement>('.folder-tree-node'));
@@ -204,11 +506,14 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
   };
 
   const handleKeyDown = async (e: React.KeyboardEvent) => {
-    if (renamingPath) return; // Disable navigation if any item is being renamed.
+    const liveRenamingPath = treeStateRef?.current ? treeStateRef.current.renamingPath : renamingPath;
+    const liveSelectedPaths = treeStateRef?.current ? treeStateRef.current.selectedPaths : selectedPaths;
+    const liveActivePath = treeStateRef?.current ? treeStateRef.current.activePath : activePath;
+    if (liveRenamingPath) return; // Disable navigation if any item is being renamed.
 
     if (e.key === 'F2') {
       e.stopPropagation();
-      if (selectedPaths.size === 1 && selectedPaths.has(path)) {
+      if (liveSelectedPaths.size === 1 && liveSelectedPaths.has(path)) {
         if (isEditable) {
           onStartRename?.(path, name);
         } else {
@@ -263,10 +568,10 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
         if (nextIndex >= 0 && nextIndex < nodes.length) {
           nodes[nextIndex].focus();
 
-          if (e.shiftKey && activePath) {
+          if (e.shiftKey && liveActivePath) {
             const targetPath = nodes[nextIndex].dataset.path;
             if (targetPath) {
-              const range = getRangePaths(activePath, targetPath);
+              const range = getRangePaths(liveActivePath, targetPath);
               onSelect(range, false); // Replace selection with range
             }
           } else {
@@ -279,8 +584,9 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
   };
 
   const handleToggle = (e: React.MouseEvent) => {
-    if (e.shiftKey && activePath) {
-      const range = getRangePaths(activePath, path);
+    const liveActivePath = treeStateRef?.current ? treeStateRef.current.activePath : activePath;
+    if (e.shiftKey && liveActivePath) {
+      const range = getRangePaths(liveActivePath, path);
       onSelect(range, false);
     } else if (e.ctrlKey || e.metaKey) {
       onSelect(path, true);
@@ -302,7 +608,7 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
       const shift = e.shiftKey;
       resolveExternalDropPaths(droppedFiles).then((externalPaths) => {
         if (externalPaths.length > 0) {
-          onMove(externalPaths, path, decideExternalDropOp(externalPaths, path, ctrl, shift));
+          onMove(externalPaths, path, decideExternalDropOp(externalPaths, path, ctrl, shift), true);
         }
       });
       return;
@@ -327,7 +633,8 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
     e.stopPropagation();
 
     // 선택되지 않은 항목 위에서 우클릭 시 해당 항목만 선택
-    if (!selectedPaths.has(path)) {
+    const liveSelectedPaths = treeStateRef?.current ? treeStateRef.current.selectedPaths : selectedPaths;
+    if (!liveSelectedPaths.has(path)) {
       onSelect(path, false);
     }
 
@@ -457,10 +764,15 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
               onSelect={onSelect}
               activePath={activePath}
               selectedPaths={selectedPaths}
+              selectedPathsNormalized={selectedPathsNormalized}
               expandedPaths={expandedPaths}
+              expandedPathsNormalized={expandedPathsNormalized}
+              scrollToTarget={scrollToTarget}
               onToggleExpand={onToggleExpand}
               onMove={onMove}
               refreshTrigger={refreshTrigger}
+              treeRefreshSignal={treeRefreshSignal}
+              treeStateRef={treeStateRef}
               onContextMenu={onContextMenu}
               editableFolders={editableFolders}
               readonlyFolders={readonlyFolders}
@@ -479,6 +791,6 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
       )}
     </div>
   );
-});
+}, areFolderTreePropsEqual);
 
 export default FolderTree;

@@ -1951,17 +1951,56 @@
         }
         window.showPromptDialog = showPromptDialog;
 
+        function closeViewerWindowSafely() {
+            try {
+                const invoke = window.__TAURI__?.core?.invoke;
+                if (invoke) {
+                    return invoke('close_window').catch(() => {
+                        try { window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow()?.close(); } catch {}
+                        try { window.close(); } catch {}
+                    });
+                }
+                const win = window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow?.() || window.__TAURI__?.window?.getCurrentWindow?.();
+                if (win && typeof win.close === 'function') {
+                    return Promise.resolve(win.close()).catch(() => {
+                        try { window.close(); } catch {}
+                    });
+                }
+            } catch {}
+            try { window.close(); } catch {}
+            return Promise.resolve();
+        }
+
         function showPasswordDialog(msg) {
             return new Promise((resolve) => {
+                document.querySelectorAll('.message-dialog-overlay').forEach(el => el.remove());
+
                 const overlay = document.createElement('div');
                 overlay.className = 'message-dialog-overlay';
 
                 const dialog = document.createElement('div');
                 dialog.className = 'message-dialog';
+                dialog.onclick = (e) => e.stopPropagation();
 
                 const header = document.createElement('div');
                 header.className = 'message-dialog-header';
-                header.textContent = 'Password Required';
+                header.style.display = 'flex';
+                header.style.alignItems = 'center';
+                header.style.justifyContent = 'space-between';
+
+                const headerTitle = document.createElement('span');
+                headerTitle.textContent = '🔒 Password Required';
+
+                const headerCloseBtn = document.createElement('button');
+                headerCloseBtn.type = 'button';
+                headerCloseBtn.textContent = '✕';
+                headerCloseBtn.title = 'Cancel and close (Esc)';
+                headerCloseBtn.style.cssText = 'background:transparent;border:none;color:#94a3b8;font-size:15px;cursor:pointer;padding:2px 6px;border-radius:4px;';
+                headerCloseBtn.onmouseenter = () => { headerCloseBtn.style.color = '#ffffff'; headerCloseBtn.style.background = 'rgba(255,255,255,0.1)'; };
+                headerCloseBtn.onmouseleave = () => { headerCloseBtn.style.color = '#94a3b8'; headerCloseBtn.style.background = 'transparent'; };
+
+                header.appendChild(headerTitle);
+                header.appendChild(headerCloseBtn);
 
                 const body = document.createElement('div');
                 body.className = 'message-dialog-body';
@@ -1972,6 +2011,7 @@
                 const inputEl = document.createElement('input');
                 inputEl.type = 'password';
                 inputEl.className = 'message-dialog-input';
+                inputEl.placeholder = 'Enter password...';
 
                 body.appendChild(messageEl);
                 body.appendChild(inputEl);
@@ -1980,11 +2020,13 @@
                 footer.className = 'message-dialog-footer';
 
                 const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button';
                 cancelBtn.className = 'message-dialog-button cancel';
-                cancelBtn.textContent = 'Cancel';
+                cancelBtn.textContent = 'Cancel (Close)';
 
                 const okBtn = document.createElement('button');
-                okBtn.className = 'message-dialog-button';
+                okBtn.type = 'button';
+                okBtn.className = 'message-dialog-button ok';
                 okBtn.textContent = 'OK';
 
                 footer.appendChild(cancelBtn);
@@ -1996,25 +2038,48 @@
                 overlay.appendChild(dialog);
                 document.body.appendChild(overlay);
 
-                inputEl.focus();
-
+                let settled = false;
                 const finish = (result) => {
-                    document.body.removeChild(overlay);
+                    if (settled) return;
+                    settled = true;
+                    window.removeEventListener('keydown', handleWindowKey, true);
+                    if (overlay.parentNode) {
+                        overlay.parentNode.removeChild(overlay);
+                    }
                     resolve(result);
                 };
 
+                const handleWindowKey = (e) => {
+                    if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        finish(null);
+                    }
+                };
+
+                window.addEventListener('keydown', handleWindowKey, true);
+
                 okBtn.onclick = () => finish(inputEl.value);
                 cancelBtn.onclick = () => finish(null);
+                headerCloseBtn.onclick = () => finish(null);
 
                 inputEl.onkeydown = (e) => {
-                    if (e.key === 'Enter') finish(inputEl.value);
-                    if (e.key === 'Escape') finish(null);
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        finish(inputEl.value);
+                    } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        finish(null);
+                    }
                 };
                 
                 // Overlay click outside to cancel
                 overlay.onmousedown = (e) => {
                     if (e.target === overlay) finish(null);
-                }
+                };
+
+                setTimeout(() => inputEl.focus(), 30);
             });
         }
 
@@ -2123,9 +2188,11 @@
                 });
             }
 
+            let passwordCancelled = false;
             try {
                 // Prompt the user for password if the PDF is password-protected
                 loadingTask.onPassword = async (callback, reason) => {
+                    if (passwordCancelled) return;
                     setPdfEncryptedState(true);
                     let msg = "Please enter the PDF password:";
                     if (reason === 2 || (pdfjsLib.PasswordResponses && reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD)) {
@@ -2136,12 +2203,20 @@
                         pdfSessionPassword = pwd;
                         callback(pwd);
                     } else {
-                        // Cancel loading if the user presses Cancel
-                        callback(''); 
+                        // 사용자가 취소한 경우 빈 암호를 재시도하지 않고 로딩을 즉시 중단 후 창 닫기
+                        passwordCancelled = true;
+                        try {
+                            await loadingTask.destroy();
+                        } catch {}
+                        loadingEl.style.display = 'flex';
+                        loadingEl.style.color = '#cbd5e1';
+                        loadingEl.textContent = 'Password entry cancelled. Closing...';
+                        await closeViewerWindowSafely();
                     }
                 };
 
                 pdfDoc = await loadingTask.promise;
+                if (passwordCancelled) return;
                 loadingEl.style.display = 'none';
 
                 // 암호화 여부 체크 및 Unlock 버튼 상태 갱신
@@ -2189,6 +2264,9 @@
                 scrollEl.addEventListener('scroll', handleScroll);
                 scrollEl.addEventListener('scroll', onScrollRenderCheck);
             } catch (error) {
+                if (passwordCancelled) {
+                    return;
+                }
                 console.error('PDF rendering error:', error);
                 loadingEl.style.color = 'red';
                 loadingEl.textContent = 'Failed to load PDF: ' + error.message;

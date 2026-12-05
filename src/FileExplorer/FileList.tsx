@@ -1,9 +1,9 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
-import { rename, mkdir, exists, writeTextFile, watch } from '@tauri-apps/plugin-fs';
+import { rename, mkdir, writeTextFile, watch } from '@tauri-apps/plugin-fs';
 import { open } from '@tauri-apps/plugin-dialog';
 import ErrorDialog from './ErrorDialog';
 import { basename, dirname, join } from '@tauri-apps/api/path';
@@ -61,7 +61,7 @@ interface FileListProps {
   onPaste: (targetDir: string) => void;
   onDelete: (paths: string[]) => void;
   onExtract: (path: string) => void;
-  onMove?: (sourcePaths: string[], targetDir: string, op: 'move' | 'copy') => void;
+  onMove?: (sourcePaths: string[], targetDir: string, op: 'move' | 'copy', isExternal?: boolean) => void;
   onOpenInNewWindow: (path: string, isDirectory?: boolean) => void;
   onOpenInExplorer: (path: string, isDirectory?: boolean) => void;
   refreshTrigger?: number;
@@ -74,6 +74,7 @@ interface FileListProps {
   columnSettings?: { key: string; visible: boolean }[];
   clipboard?: { paths: string[]; op: 'copy' | 'move' } | null;
   canPaste?: boolean;
+  allowExternalPaste?: boolean;
   onColumnSettingsChange?: (settings: { key: string; visible: boolean }[]) => void;
   onRefresh?: () => void;
   usePdfWorker?: boolean;
@@ -117,7 +118,7 @@ const COLUMN_LABELS: Record<string, string> = {
   path: 'Path'
 };
 
-export default function FileList({
+const FileList = memo(function FileList({
   path,
   selectedFiles,
   onSelectFiles,
@@ -140,6 +141,7 @@ export default function FileList({
   columnSettings,
   clipboard,
   canPaste,
+  allowExternalPaste = false,
   onColumnSettingsChange,
   onRefresh,
   usePdfWorker = true,
@@ -382,15 +384,18 @@ export default function FileList({
 
   const lastSubDirSnapshotRef = useRef<{ path: string; key: string } | null>(null);
   const watcherTriggeredRef = useRef(false);
+  const suppressWatcherUntilRef = useRef(0);
+
+  // filesOverride(SearchView 등) 동기화를 디스크 로드 effect와 분리하여 refreshTrigger 변경 시 불필요한 재실행 방지
+  useEffect(() => {
+    if (!filesOverride) return;
+    setFiles(filesOverride);
+    setLastSelectedIndex(null);
+    setAnchorIndex(null);
+  }, [filesOverride]);
 
   useEffect(() => {
-    if (filesOverride) {
-      setFiles(filesOverride);
-      setLastSelectedIndex(null);
-      setAnchorIndex(null);
-      return;
-    }
-    if (!path) return;
+    if (filesOverride || !path) return;
     
     const isPathChanged = prevPathRef.current !== path;
     if (isPathChanged) {
@@ -432,7 +437,7 @@ export default function FileList({
         if (isMounted) {
           setFiles(filesWithStats);
 
-          // 워처 변경 시 하위 폴더 구성이 실제로 바뀐 경우에만 상위 FolderTree 갱신 트리거
+          // 워처 변경 시 하위 폴더 구성이 실제로 바뀐 경우에만 상위 FolderTree의 해당 폴더만 갱신
           subDirNames.sort();
           const subDirKey = subDirNames.join('\0');
           const prevSnap = lastSubDirSnapshotRef.current;
@@ -452,7 +457,7 @@ export default function FileList({
     return () => {
       isMounted = false;
     };
-  }, [path, version, refreshTrigger, filesOverride]);
+  }, [path, version, refreshTrigger, Boolean(filesOverride)]);
 
   const renamingFileRef = useRef(renamingFile);
   useEffect(() => {
@@ -476,9 +481,10 @@ export default function FileList({
       path,
       () => {
         if (isCancelled || renamingFileRef.current) return;
+        if (Date.now() < suppressWatcherUntilRef.current) return;
         clearTimeout(timer);
         timer = setTimeout(() => {
-          if (!isCancelled && !renamingFileRef.current) {
+          if (!isCancelled && !renamingFileRef.current && Date.now() >= suppressWatcherUntilRef.current) {
             watcherTriggeredRef.current = true;
             setVersion((v) => v + 1);
           }
@@ -523,23 +529,37 @@ export default function FileList({
   };
 
   useEffect(() => {
+    if (!resizingCol) return;
+
+    let rafId: number | null = null;
+    let latestClientX = 0;
+
     const handleResizeMove = (e: MouseEvent) => {
-      if (!resizingCol || !resizeStartRef.current) return;
-      const diff = e.clientX - resizeStartRef.current.x;
-      const newWidth = Math.max(50, resizeStartRef.current.width + diff);
-      setColumnWidths(prev => ({ ...prev, [resizingCol]: newWidth }));
+      if (!resizeStartRef.current) return;
+      latestClientX = e.clientX;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!resizeStartRef.current) return;
+        const diff = latestClientX - resizeStartRef.current.x;
+        const newWidth = Math.max(50, resizeStartRef.current.width + diff);
+        setColumnWidths(prev => (prev[resizingCol] === newWidth ? prev : { ...prev, [resizingCol]: newWidth }));
+      });
     };
 
     const handleResizeEnd = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       setResizingCol(null);
       resizeStartRef.current = null;
     };
 
-    if (resizingCol) {
-      window.addEventListener('mousemove', handleResizeMove);
-      window.addEventListener('mouseup', handleResizeEnd);
-    }
+    window.addEventListener('mousemove', handleResizeMove);
+    window.addEventListener('mouseup', handleResizeEnd);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', handleResizeMove);
       window.removeEventListener('mouseup', handleResizeEnd);
     };
@@ -963,44 +983,70 @@ export default function FileList({
   };
 
   useEffect(() => {
+    if (!isSelecting || !containerRef.current) return;
+
+    const containerEl = containerRef.current;
+    const containerRect = containerEl.getBoundingClientRect();
+    let rafId: number | null = null;
+    let latestClientX = 0;
+    let latestClientY = 0;
+    let lastStartRow = -1;
+    let lastEndRow = -2;
+
     const handleMouseMove = (e: MouseEvent) => {
-      if (!isSelecting || !dragStartRef.current || !containerRef.current) return;
+      if (!dragStartRef.current) return;
+      latestClientX = e.clientX;
+      latestClientY = e.clientY;
+      if (rafId !== null) return;
 
-      const rect = containerRef.current.getBoundingClientRect();
-      const currentX = (e.clientX - rect.left) + containerRef.current.scrollLeft;
-      const currentY = (e.clientY - rect.top) + containerRef.current.scrollTop;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!dragStartRef.current) return;
 
-      const newRect = {
-        x: Math.min(dragStartRef.current.x, currentX),
-        y: Math.min(dragStartRef.current.y, currentY),
-        w: Math.abs(currentX - dragStartRef.current.x),
-        h: Math.abs(currentY - dragStartRef.current.y)
-      };
-      setSelectionRect(newRect);
+        const currentX = (latestClientX - containerRect.left) + containerEl.scrollLeft;
+        const currentY = (latestClientY - containerRect.top) + containerEl.scrollTop;
 
-      // Calculate intersection mathematically using fixed row height (virtualization-safe & zero DOM reflow)
-      const newSelected = new Set<string>();
-      const startRow = Math.max(0, Math.floor((newRect.y - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT));
-      const endRow = Math.min(sortedFiles.length - 1, Math.floor((newRect.y + newRect.h - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT));
-      if (endRow >= startRow && newRect.y + newRect.h > VIRTUAL_HEADER_HEIGHT) {
-        for (let idx = startRow; idx <= endRow; idx++) {
-          newSelected.add(sortedFiles[idx].path);
+        const newRect = {
+          x: Math.min(dragStartRef.current.x, currentX),
+          y: Math.min(dragStartRef.current.y, currentY),
+          w: Math.abs(currentX - dragStartRef.current.x),
+          h: Math.abs(currentY - dragStartRef.current.y)
+        };
+        setSelectionRect(newRect);
+
+        // Calculate intersection mathematically using fixed row height (virtualization-safe & zero DOM reflow)
+        const hasHit = newRect.y + newRect.h > VIRTUAL_HEADER_HEIGHT;
+        const startRow = hasHit ? Math.max(0, Math.floor((newRect.y - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT)) : 0;
+        const endRow = hasHit ? Math.min(sortedFiles.length - 1, Math.floor((newRect.y + newRect.h - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT)) : -1;
+
+        if (startRow !== lastStartRow || endRow !== lastEndRow) {
+          lastStartRow = startRow;
+          lastEndRow = endRow;
+          const newSelected = new Set<string>();
+          if (endRow >= startRow) {
+            for (let idx = startRow; idx <= endRow; idx++) {
+              newSelected.add(sortedFiles[idx].path);
+            }
+          }
+          onSelectFiles(newSelected);
         }
-      }
-      onSelectFiles(newSelected);
+      });
     };
 
     const handleMouseUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       setIsSelecting(false);
       setSelectionRect(null);
       dragStartRef.current = null;
     };
 
-    if (isSelecting) {
-      window.addEventListener('mousemove', handleMouseMove);
-      window.addEventListener('mouseup', handleMouseUp);
-    }
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
@@ -1026,10 +1072,12 @@ export default function FileList({
           showMessage(t('explorer.error', { defaultValue: 'Error' }), t('fileList.nameConflict', { defaultValue: 'An item with that name already exists.' }));
           return;
         }
+        suppressWatcherUntilRef.current = Date.now() + 600;
         await rename(oldPath, newPath);
         onSelectFiles(new Set([newPath]));
         setVersion(v => v + 1);
-        if (onRefresh) onRefresh();
+        const renamedItem = files.find(f => f.path === oldPath);
+        if (renamedItem?.isDirectory && onRefresh) onRefresh();
       }
     } catch (error) {
       console.error('Failed to rename:', error);
@@ -1062,6 +1110,7 @@ export default function FileList({
 
     try {
       const newPath = await join(path, newName);
+      suppressWatcherUntilRef.current = Date.now() + 600;
       await mkdir(newPath);
       const newFolderData: FileData = {
         name: newName,
@@ -1079,7 +1128,7 @@ export default function FileList({
       setRenamingFile(newPath);
       setRenameText(newName);
       onSelectFiles(new Set([newPath]));
-      setVersion(v => v + 1); // Trigger refresh
+      setVersion(v => v + 1);
       if (onRefresh) onRefresh();
     } catch (error) {
       console.error('Failed to create folder:', error);
@@ -1110,6 +1159,7 @@ export default function FileList({
 
     try {
       const newPath = await join(path, newName);
+      suppressWatcherUntilRef.current = Date.now() + 600;
       await writeTextFile(newPath, '');
       const newFileData: FileData = {
         name: newName,
@@ -1127,8 +1177,7 @@ export default function FileList({
       setRenamingFile(newPath);
       setRenameText(newName);
       onSelectFiles(new Set([newPath]));
-      setVersion(v => v + 1); // Trigger refresh
-      if (onRefresh) onRefresh();
+      setVersion(v => v + 1);
     } catch (error) {
       console.error('Failed to create file:', error);
       setErrorDialogTitle(t('explorer.error', { defaultValue: 'Error' }));
@@ -1167,14 +1216,18 @@ export default function FileList({
 
   const ensureFilesExist = async (paths: string[]): Promise<boolean> => {
     if (paths.length === 0) return false;
-    for (const p of paths) {
-      if (!(await exists(p))) {
+    try {
+      const missing = await invoke<string[]>('check_paths_exist', { paths });
+      if (missing.length > 0) {
         showMessage(t('explorer.error', { defaultValue: 'Error' }), t('fileList.fileNotFound', { defaultValue: 'File not found. It may have been deleted or moved.' }));
+        setVersion(v => v + 1);
         if (onRefresh) onRefresh();
         return false;
       }
+      return true;
+    } catch {
+      return true;
     }
-    return true;
   };
 
   const performDelete = async () => {
@@ -1278,24 +1331,67 @@ export default function FileList({
     setContextMenu(null);
   };
 
+  const actionHandlersRef = useRef({
+    canCompress,
+    canExtractHere,
+    canWriteToCurrentPath,
+    hasFilesOverride: Boolean(filesOverride),
+    performCompress,
+    performExtract,
+    handleCreateFolder,
+    handleCreateFile,
+    showMessage,
+    t,
+  });
+  actionHandlersRef.current = {
+    canCompress,
+    canExtractHere,
+    canWriteToCurrentPath,
+    hasFilesOverride: Boolean(filesOverride),
+    performCompress,
+    performExtract,
+    handleCreateFolder,
+    handleCreateFile,
+    showMessage,
+    t,
+  };
+
   useEffect(() => {
     const handleMhzAction = (e: Event) => {
       const customEvent = e as CustomEvent<{ action: string }>;
-      if (customEvent.detail?.action === 'compress' && canCompress) {
-        performCompress();
-      } else if (customEvent.detail?.action === 'extract' && canExtractHere) {
-        performExtract();
-      } else if (customEvent.detail?.action === 'new-md-file') {
-        if (canWriteToCurrentPath) {
-          handleCreateFile('md');
+      const action = customEvent.detail?.action;
+      const cur = actionHandlersRef.current;
+
+      // SearchView 내부의 숨겨진 FileList(filesOverride + path=null)는 생성 액션을 가로채지 않도록 무시
+      if (action === 'new-folder') {
+        if (cur.hasFilesOverride) return;
+        if (cur.canWriteToCurrentPath) {
+          cur.handleCreateFolder();
         } else {
-          showMessage(t('explorer.permissionError'), t('fileList.permissionWriteError'));
+          cur.showMessage(cur.t('explorer.permissionError'), cur.t('fileList.permissionWriteError'));
         }
+        return;
+      }
+
+      if (action === 'new-md-file') {
+        if (cur.hasFilesOverride) return;
+        if (cur.canWriteToCurrentPath) {
+          cur.handleCreateFile('md');
+        } else {
+          cur.showMessage(cur.t('explorer.permissionError'), cur.t('fileList.permissionWriteError'));
+        }
+        return;
+      }
+
+      if (action === 'compress' && cur.canCompress) {
+        cur.performCompress();
+      } else if (action === 'extract' && cur.canExtractHere) {
+        cur.performExtract();
       }
     };
     window.addEventListener('mhz-file-action', handleMhzAction);
     return () => window.removeEventListener('mhz-file-action', handleMhzAction);
-  }, [canCompress, canExtractHere, performCompress, performExtract, canWriteToCurrentPath, t]);
+  }, []);
 
   const handleContextMenu = (e: React.MouseEvent, file?: FileData, index?: number) => {
     e.preventDefault();
@@ -1654,6 +1750,7 @@ export default function FileList({
         }));
       });
 
+      suppressWatcherUntilRef.current = Date.now() + 600;
       await invoke('extract_zip_files', {
         zipPath,
         files,
@@ -1662,9 +1759,7 @@ export default function FileList({
         password: password || null
       });
       setVersion(v => v + 1);
-      if (onRefresh) {
-        setTimeout(() => onRefresh(), 1000);
-      }
+      if (onRefresh) onRefresh();
       return true;
     } catch (error) {
       const errStr = String(error);
@@ -1672,6 +1767,7 @@ export default function FileList({
         const confirmed = await showConfirm('Confirm Overwrite', 'Some files already exist. Do you want to overwrite them?');
         if (confirmed) {
           try {
+            suppressWatcherUntilRef.current = Date.now() + 600;
             await invoke('extract_zip_files', {
               zipPath,
               files,
@@ -1680,9 +1776,7 @@ export default function FileList({
               password: password || null
             });
             setVersion(v => v + 1);
-            if (onRefresh) {
-              setTimeout(() => onRefresh(), 1000);
-            }
+            if (onRefresh) onRefresh();
             return true;
           } catch (e) {
             const estr = String(e);
@@ -1730,13 +1824,9 @@ export default function FileList({
       if (droppedFiles.length === 0 || !onMove) return;
       const ctrl = e.ctrlKey || e.metaKey;
       const shift = e.shiftKey;
-      if (!checkPathPermission(destPath, editableFolders, readonlyFolders)) {
-        showMessage(t('explorer.permissionError'), t('fileList.permissionWriteError'));
-        return;
-      }
       const externalPaths = await resolveExternalDropPaths(droppedFiles);
       if (externalPaths.length > 0) {
-        onMove(externalPaths, destPath, decideExternalDropOp(externalPaths, destPath, ctrl, shift));
+        onMove(externalPaths, destPath, decideExternalDropOp(externalPaths, destPath, ctrl, shift), true);
       }
       return;
     }
@@ -1830,6 +1920,7 @@ export default function FileList({
         const fullPaths = Array.from(selectedFiles);
         const targetZipPath = await join(compressTargetDir, compressName.endsWith('.zip') ? compressName : `${compressName}.zip`);
 
+        suppressWatcherUntilRef.current = Date.now() + 600;
         await invoke('compress_files', {
           paths: fullPaths,
           targetZipPath,
@@ -1840,9 +1931,6 @@ export default function FileList({
 
         setCompressDialogOpen(false);
         setVersion(v => v + 1);
-        if (onRefresh) {
-          setTimeout(() => onRefresh(), 1000);
-        }
 
         // Verify that the resulting ZIP reflects encryption when a password was provided.
         if (compressPassword) {
@@ -2018,6 +2106,7 @@ export default function FileList({
       startNativeFileDrag(filesToDrag, payload).then((effect) => {
         // 탐색기로 이동된 경우 등 목록 갱신
         if (effect && effect !== 'none') {
+          suppressWatcherUntilRef.current = Date.now() + 600;
           setVersion(v => v + 1);
           onRefresh?.();
         }
@@ -2945,9 +3034,16 @@ export default function FileList({
                 <span>{t('contextMenu.createTextFile', { defaultValue: 'Create Text File' })}</span>
               </div>
               {canPaste && (
-                <div className={`context-menu-item ${!canWriteToCurrentPath ? 'disabled' : ''}`} onClick={() => {
-                  if (canWriteToCurrentPath) onPaste(path);
-                }} style={{ padding: '2px 10px' }}>
+                <div
+                  className={`context-menu-item ${(!canWriteToCurrentPath && !allowExternalPaste) ? 'disabled' : ''}`}
+                  onClick={() => {
+                    if (canWriteToCurrentPath || allowExternalPaste) {
+                      setContextMenu(null);
+                      onPaste(path);
+                    }
+                  }}
+                  style={{ padding: '2px 10px' }}
+                >
                   <span>{t('contextMenu.paste')}</span> <span className="shortcut">Ctrl+V</span>
                 </div>
               )}
@@ -3427,4 +3523,6 @@ export default function FileList({
       />
     </div>
   );
-}
+});
+
+export default FileList;

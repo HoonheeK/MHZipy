@@ -1,7 +1,4 @@
-import { rename } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
-import { basename, dirname, sep } from '@tauri-apps/api/path';
-import { copyRecursive, getUniquePath } from '../utils/fileOps';
 
 export interface ClipboardItem {
   paths: string[];
@@ -56,46 +53,15 @@ export const pasteFiles = async (
   targetDir: string,
   op: 'copy' | 'move'
 ): Promise<string[]> => {
-  // Prevent copying/moving a folder into itself or a descendant.
-  for (const srcPath of sourcePaths) {
-    if (targetDir === srcPath) {
-      const message = `Cannot ${op} a folder into itself.`;
-      console.error(message);
-      throw new Error(message);
-    }
-
-    const separator = sep();
-    const srcWithSep = srcPath.endsWith(separator) ? srcPath : srcPath + separator;
-    if (targetDir.startsWith(srcWithSep)) {
-      const srcFolderName = await basename(srcPath);
-      const message = `Cannot ${op} folder '${srcFolderName}' into its own subfolder.`;
-      console.error(message);
-      throw new Error(message);
-    }
-  }
+  if (sourcePaths.length === 0) return [];
   try {
-    const createdPaths: string[] = [];
-    for (const srcPath of sourcePaths) {
-      const srcName = await basename(srcPath);
-
-      // 같은 폴더로 이동하는 경우 무시 (중복 이름 생성 방지)
-      if (op === 'move') {
-        const srcDir = await dirname(srcPath);
-        if (srcDir === targetDir) continue;
-      }
-
-      const destPath = await getUniquePath(targetDir, srcName);
-      
-      if (op === 'copy') {
-        await copyRecursive(srcPath, destPath);
-      } else {
-        await rename(srcPath, destPath);
-      }
-      createdPaths.push(destPath);
-    }
-    return createdPaths;
+    return await invoke<string[]>('paste_entries_batch', {
+      sourcePaths,
+      targetDir,
+      op,
+    });
   } catch (error) {
     console.error('Paste/Move failed:', error);
-    throw error;
+    throw error instanceof Error ? error : new Error(String(error));
   }
 };

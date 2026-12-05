@@ -584,23 +584,38 @@ const PowerShellManager: React.FC<PowerShellManagerProps> = ({
       .catch(() => {});
   }, [snippets, itemKind, exePath, appIcons]);
 
-  // Sync pinned external apps to localStorage so FileExplorer right-click menu can access them
+  // Sync pinned external apps to localStorage so FileExplorer right-click menu & Ctrl+K Quick Launch can access them
   const syncRegisteredAppsToStorage = useCallback((list: PowerShellSnippet[]) => {
     try {
-      const apps: RegisteredExternalAppSummary[] = list
-        .filter((s) => s.itemKind === 'app' && s.exePath && s.exePath.trim() && s.showInContextMenu !== false)
+      const folderNameMap = new Map<string, string>();
+      for (const f of foldersRef.current) {
+        folderNameMap.set(f.id, f.name);
+      }
+
+      const allApps = list
+        .filter((s) => s.itemKind === 'app' && s.exePath && s.exePath.trim())
         .map((s) => ({
           id: s.id,
           title: s.title || 'External App',
+          description: s.description || '',
+          folderName: (s.parentId && folderNameMap.get(s.parentId)) || s.category || '',
           exePath: s.exePath!.trim(),
           appArgs: s.appArgs ?? '{SelectedFiles}',
           appWorkingDirMode: s.appWorkingDirMode || 'current',
           appCustomWorkingDir: s.appCustomWorkingDir || '',
           runAsAdmin: !!s.runAsAdmin,
           waitForOutput: !!s.waitForOutput,
+          showInContextMenu: s.showInContextMenu !== false,
         }));
-      localStorage.setItem('mhz_command_studio_apps', JSON.stringify(apps));
-      emit('mhz-command-studio-apps-updated', apps).catch(() => {});
+
+      const contextMenuApps: RegisteredExternalAppSummary[] = allApps
+        .filter((a) => a.showInContextMenu)
+        .map(({ showInContextMenu: _omit, description: _desc, folderName: _fn, ...summary }) => summary);
+
+      localStorage.setItem('mhz_command_studio_apps', JSON.stringify(contextMenuApps));
+      localStorage.setItem('mhz_command_studio_all_apps', JSON.stringify(allApps));
+      emit('mhz-command-studio-apps-updated', contextMenuApps).catch(() => {});
+      emit('mhz-command-studio-all-apps-updated', allApps).catch(() => {});
     } catch {}
   }, []);
 

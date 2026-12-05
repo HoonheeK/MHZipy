@@ -17,6 +17,7 @@ import { checkForUpdates } from './utils/updater';
 import PdfProgressDialog from './common/PdfProgressDialog';
 import { initCrossWindowDrag } from './utils/crossWindowDrag';
 import { WebFolderItem } from './WebFolder/WebFolderModals';
+import QuickLaunchPalette from './PowerShellManager/QuickLaunchPalette';
 import './App.css';
 
 export interface SearchPreset {
@@ -100,6 +101,7 @@ function App() {
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isOpenSourceOpen, setIsOpenSourceOpen] = useState(false);
   const [isLicenseOpen, setIsLicenseOpen] = useState(false);
+  const [isQuickLaunchOpen, setIsQuickLaunchOpen] = useState(false);
   const [pdfProgressOpen, setPdfProgressOpen] = useState(false);
   const [pdfProgressState, setPdfProgressState] = useState({ progress: 0, filename: '' });
 
@@ -114,6 +116,23 @@ function App() {
     canGoUp: false,
     currentPath: '',
   });
+
+  const handleSelectionStatusChange = useCallback((next: SelectionStatus) => {
+    setSelectionStatus((prev) =>
+      prev.hasSelectedFiles === next.hasSelectedFiles &&
+      prev.isZipSelected === next.isZipSelected &&
+      prev.canPaste === next.canPaste &&
+      prev.canGoUp === next.canGoUp &&
+      prev.currentPath === next.currentPath
+        ? prev
+        : next
+    );
+  }, []);
+
+  const currentPathRef = useRef(currentPath);
+  const requestedPathRef = useRef(requestedPath);
+  currentPathRef.current = currentPath;
+  requestedPathRef.current = requestedPath;
 
   const applyZoom = async (zoom: number) => {
     let tauriApplied = false;
@@ -346,12 +365,15 @@ function App() {
     };
   }, []);
 
-  // Global Shortcuts: Alt+P (Preferences), Ctrl+Plus/Minus/0 (Zoom In/Out/Reset)
+  // Global Shortcuts: Alt+P (Preferences), Ctrl+K (Quick Launch Apps), Ctrl+Plus/Minus/0 (Zoom In/Out/Reset)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setIsPrefOpen(prev => !prev);
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsQuickLaunchOpen(prev => !prev);
       } else if (e.ctrlKey && !e.altKey && !e.metaKey) {
         if (e.key === '=' || e.key === '+' || e.key === 'Add') {
           e.preventDefault();
@@ -368,6 +390,10 @@ function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  const getQuickLaunchContext = useCallback(() => {
+    return fileExplorerRef.current?.getSelectionContext() || { workingDir: currentPath || '', selectedFiles: [] };
+  }, [currentPath]);
 
   // Cleanup timeout references on unmount
   useEffect(() => {
@@ -400,22 +426,23 @@ function App() {
       });
   }, [configLoaded]);
 
-  const handleFileExplorerNavigate = (path: string) => {
-    if (path === currentPath) return;
+  const handleFileExplorerNavigate = useCallback((path: string) => {
+    const curPath = currentPathRef.current;
+    if (path === curPath) return;
 
-    if (path === requestedPath) {
+    if (path === requestedPathRef.current) {
       setRequestedPath(undefined);
       setRequestedSelect(undefined);
       setCurrentPath(path);
       return;
     }
 
-    if (currentPath) {
-      setHistory(prev => [...prev, currentPath]);
+    if (curPath) {
+      setHistory(prev => [...prev, curPath]);
     }
     setForwardHistory([]);
     setCurrentPath(path);
-  };
+  }, []);
 
   const handleBack = () => {
     if (history.length === 0) return;
@@ -476,8 +503,9 @@ function App() {
           fileExplorerRef.current?.goUp();
         }
       } else if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
+        if (e.defaultPrevented) return;
         e.preventDefault();
-        fileExplorerRef.current?.refresh();
+        fileExplorerRef.current?.refresh(true);
       }
     };
 
@@ -489,7 +517,7 @@ function App() {
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
     listen('mhz-refresh-files', () => {
-      fileExplorerRef.current?.refresh();
+      fileExplorerRef.current?.refresh(true);
     }).then((fn) => {
       unlisten = fn;
     });
@@ -518,7 +546,7 @@ function App() {
       // 포커스 복귀마다 과도한 전체 트리/목록 갱신 폭주를 막기 위해 5초 쓰로틀 적용
       if (now - lastFocusRefresh > 5000) {
         lastFocusRefresh = now;
-        fileExplorerRef.current?.refresh();
+        fileExplorerRef.current?.refresh(false);
       }
     };
 
@@ -559,9 +587,10 @@ function App() {
         onJumpForward={handleJumpForward}
         onGoUp={() => fileExplorerRef.current?.goUp()}
         canGoUp={selectionStatus.canGoUp}
-        onRefresh={() => fileExplorerRef.current?.refresh()}
+        onRefresh={() => fileExplorerRef.current?.refresh(true)}
         currentPath={currentPath}
         onNavigatePath={(p) => fileExplorerRef.current?.navigate(p)}
+        onOpenCurrentInNewWindow={() => fileExplorerRef.current?.openCurrentInNewWindow()}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         hasSelectedFiles={selectionStatus.hasSelectedFiles}
@@ -587,7 +616,7 @@ function App() {
         externalSelect={requestedSelect}
         pdfExportPath={config.pdfExportPath}
         onNavigate={handleFileExplorerNavigate}
-        onSelectionStatusChange={setSelectionStatus}
+        onSelectionStatusChange={handleSelectionStatusChange}
       />
 
       {/* 3. Preferences Dialog */}
@@ -664,6 +693,13 @@ function App() {
       )}
 
       {/* 5. About & Open Source Dialogs */}
+      <QuickLaunchPalette
+        open={isQuickLaunchOpen}
+        onClose={() => setIsQuickLaunchOpen(false)}
+        getContext={getQuickLaunchContext}
+        onOpenCommandStudio={() => fileExplorerRef.current?.openPowerShellManager()}
+      />
+
       <AboutDialog 
         isOpen={isAboutOpen} 
         onClose={() => setIsAboutOpen(false)} 

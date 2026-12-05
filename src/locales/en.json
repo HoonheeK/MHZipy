@@ -81,13 +81,27 @@
     "permissionCreateError": "You do not have permission to create files in '{{path}}'.",
     "permissionExtractError": "You do not have permission to extract files into '{{path}}'.",
     "permissionWriteError": "You do not have write permission for '{{path}}'.",
+    "externalPermissionPrompt": "This operation originated from Windows File Explorer.\nWould you like to ignore MHZipy's folder permission and proceed anyway?",
+    "keepPermission": "Keep Permission (Cancel)",
+    "ignorePermissionProceed": "Ignore Permission & Proceed",
     "invalidOperation": "Invalid Operation",
     "confirmDelete": "Confirm Delete",
     "confirmDeleteDesc": "Are you sure you want to move {{count}} item(s) to the recycle bin?",
     "compressionFailed": "Compression Failed",
     "extractionFailed": "Extraction Failed",
     "quickAccess": "Quick Access",
-    "filterTree": "Filter Tree"
+    "filterTree": "Filter Tree",
+    "qaFolderNotFoundTitle": "Quick Access Folder Not Found",
+    "qaFolderNotFoundDesc": "The selected folder does not exist. It may have been moved, renamed, or deleted. You can edit the folder path below and save, or remove it from Quick Access.",
+    "qaAliasLabel": "Name:",
+    "qaFolderPathLabel": "Folder Path",
+    "qaBrowse": "Browse...",
+    "qaDeleteItem": "Delete from Quick Access",
+    "qaSavePath": "Save",
+    "qaSelectReplacementFolder": "Select Folder",
+    "qaPathEmptyError": "Please enter a valid folder path.",
+    "qaPathDuplicateError": "This folder is already registered in Quick Access.",
+    "qaPathStillMissingError": "The entered folder path does not exist."
   },
   "fileList": {
     "permissionRenameError": "You do not have permission to rename this item.",
@@ -187,6 +201,13 @@
     "selectFolder": "Select folder to search (includes Quick Access)...",
     "browseFolders": "Browse other folders...",
     "searchingFor": "Searching for",
+    "searchButton": "Search",
+    "stopButton": "Stop",
+    "stopSearch": "Stop Search",
+    "searchStopped": "Search stopped",
+    "partialResults": "Found so far:",
+    "scanned": "scanned",
+    "pressSearchHint": "Enter a query and click Search (or press Enter)",
     "searchResults": "Search results:",
     "items": "items",
     "enterQuery": "Enter a query to start searching"
@@ -244,6 +265,7 @@
     "enterPath": "Enter directory path...",
     "filterPlaceholder": "Filter...",
     "clearFilter": "Clear filter",
-    "currentLocation": "Current Location (Press Enter to go)"
+    "currentLocation": "Current Location (Press Enter to go)",
+    "openInNewWindow": "Open current folder in new window"
   }
 }

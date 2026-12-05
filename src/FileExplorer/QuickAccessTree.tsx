@@ -1,6 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { invoke } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-dialog';
+import { cleanDisplayPath, normalizeWinPath } from './FolderTree';
+import '../common/MessageDialog.css';
 
 export interface QAGroupFolder {
   id: string;
@@ -38,7 +42,7 @@ interface QuickAccessTreeProps {
 const STORAGE_KEY = 'mhz_qa_tree_v1';
 const COLLAPSED_KEY = 'mhz_qa_section_collapsed';
 
-export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
+export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
   quickAccessPaths,
   selectedPath,
   filterQuickAccess,
@@ -126,8 +130,17 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
     curY: number;
   } | null>(null);
 
+  const [missingItemDialog, setMissingItemDialog] = useState<{
+    item: QAItemNode;
+    draftPath: string;
+    errorMsg: string;
+    isChecking: boolean;
+  } | null>(null);
+  const checkSeqRef = useRef(0);
+
   const containerRef = useRef<HTMLDivElement>(null);
   const nodeElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const marqueeStartRef = useRef<{ startX: number; startY: number } | null>(null);
 
   const persistTreeMeta = useCallback(
     (nextGroups: QAGroupFolder[], nextItems: QAItemNode[], nextExpanded: Set<string>) => {
@@ -248,45 +261,74 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
     return result;
   }, [groups, items, expandedGroupIds]);
 
-  // Marquee Selection Mouse Move / Up
+  // Marquee Selection Mouse Move / Up (rAF throttled, listeners bound once per drag)
+  const isMarqueeActive = marquee !== null;
   useEffect(() => {
-    if (!marquee) return;
+    if (!isMarqueeActive || !marqueeStartRef.current) return;
+
+    const { startX, startY } = marqueeStartRef.current;
+    // 드래그 시작 시점에 아이템 rect를 1회 캐싱하여 mousemove마다 강제 레이아웃(reflow) 방지
+    const cachedRects: { id: string; left: number; right: number; top: number; bottom: number }[] = [];
+    for (const node of visibleNodes) {
+      if (node.kind !== 'item') continue;
+      const el = nodeElementsRef.current.get(node.id);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      cachedRects.push({ id: node.id, left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    }
+
+    let rafId: number | null = null;
+    let latestClientX = startX;
+    let latestClientY = startY;
+    let lastHitKey = '';
 
     const handleMouseMove = (e: MouseEvent) => {
-      const nextMarquee = { ...marquee, curX: e.clientX, curY: e.clientY };
-      setMarquee(nextMarquee);
+      latestClientX = e.clientX;
+      latestClientY = e.clientY;
+      if (rafId !== null) return;
 
-      const minX = Math.min(nextMarquee.startX, nextMarquee.curX);
-      const maxX = Math.max(nextMarquee.startX, nextMarquee.curX);
-      const minY = Math.min(nextMarquee.startY, nextMarquee.curY);
-      const maxY = Math.max(nextMarquee.startY, nextMarquee.curY);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        setMarquee({ startX, startY, curX: latestClientX, curY: latestClientY });
 
-      const hitIds = new Set<string>();
-      for (const node of visibleNodes) {
-        if (node.kind !== 'item') continue;
-        const el = nodeElementsRef.current.get(node.id);
-        if (!el) continue;
-        const r = el.getBoundingClientRect();
-        if (r.left <= maxX && r.right >= minX && r.top <= maxY && r.bottom >= minY) {
-          hitIds.add(node.id);
+        const minX = Math.min(startX, latestClientX);
+        const maxX = Math.max(startX, latestClientX);
+        const minY = Math.min(startY, latestClientY);
+        const maxY = Math.max(startY, latestClientY);
+
+        const hitIds: string[] = [];
+        for (const r of cachedRects) {
+          if (r.left <= maxX && r.right >= minX && r.top <= maxY && r.bottom >= minY) {
+            hitIds.push(r.id);
+          }
         }
-      }
-      if (hitIds.size > 0) {
-        setSelectedItemIds(hitIds);
-      }
+        if (hitIds.length > 0) {
+          const hitKey = hitIds.join('\0');
+          if (hitKey !== lastHitKey) {
+            lastHitKey = hitKey;
+            setSelectedItemIds(new Set(hitIds));
+          }
+        }
+      });
     };
 
     const handleMouseUp = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      marqueeStartRef.current = null;
       setMarquee(null);
     };
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [marquee, visibleNodes]);
+  }, [isMarqueeActive, visibleNodes]);
 
   const syncPathsToConfig = (nextItems: QAItemNode[]) => {
     const uniquePaths = Array.from(new Set(nextItems.map((it) => it.path)));
@@ -431,6 +473,128 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
     setRenamingNodeId(null);
   };
 
+  const openQuickAccessItem = useCallback(async (item: QAItemNode) => {
+    const seq = ++checkSeqRef.current;
+    try {
+      const missing = await invoke<string[]>('check_paths_exist', { paths: [item.path] });
+      if (seq !== checkSeqRef.current) return;
+      if (missing.length > 0) {
+        setMissingItemDialog({
+          item,
+          draftPath: item.path,
+          errorMsg: '',
+          isChecking: false,
+        });
+        return;
+      }
+    } catch {
+      // 확인 실패 시 기본 이동 시도
+    }
+    if (seq !== checkSeqRef.current) return;
+    onSelectPath(item.path);
+  }, [onSelectPath]);
+
+  const handleBrowseMissingPath = async () => {
+    if (!missingItemDialog) return;
+    try {
+      const selectedDir = await open({
+        directory: true,
+        multiple: false,
+        title: t('explorer.qaSelectReplacementFolder', { defaultValue: 'Select Folder' }),
+      });
+      if (typeof selectedDir === 'string' && selectedDir.trim()) {
+        const cleaned = cleanDisplayPath(selectedDir);
+        setMissingItemDialog((prev) =>
+          prev ? { ...prev, draftPath: cleaned, errorMsg: '' } : null
+        );
+      }
+    } catch (e) {
+      console.error('Failed to open folder picker:', e);
+    }
+  };
+
+  const handleSaveMissingItemPath = async () => {
+    if (!missingItemDialog) return;
+    const cleaned = cleanDisplayPath(missingItemDialog.draftPath);
+    if (!cleaned) {
+      setMissingItemDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              errorMsg: t('explorer.qaPathEmptyError', {
+                defaultValue: 'Please enter a valid folder path.',
+              }),
+            }
+          : null
+      );
+      return;
+    }
+
+    const normNew = normalizeWinPath(cleaned);
+    const duplicate = items.some(
+      (it) => it.id !== missingItemDialog.item.id && normalizeWinPath(it.path) === normNew
+    );
+    if (duplicate) {
+      setMissingItemDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              errorMsg: t('explorer.qaPathDuplicateError', {
+                defaultValue: 'This folder is already registered in Quick Access.',
+              }),
+            }
+          : null
+      );
+      return;
+    }
+
+    setMissingItemDialog((prev) => (prev ? { ...prev, isChecking: true, errorMsg: '' } : null));
+    try {
+      const missing = await invoke<string[]>('check_paths_exist', { paths: [cleaned] });
+      if (missing.length > 0) {
+        setMissingItemDialog((prev) =>
+          prev
+            ? {
+                ...prev,
+                isChecking: false,
+                errorMsg: t('explorer.qaPathStillMissingError', {
+                  defaultValue: 'The entered folder path does not exist.',
+                }),
+              }
+            : null
+        );
+        return;
+      }
+    } catch {
+      // 확인 실패 시 저장 진행
+    }
+
+    const targetId = missingItemDialog.item.id;
+    const nextItems = items.map((it) => (it.id === targetId ? { ...it, path: cleaned } : it));
+    setItems(nextItems);
+    persistTreeMeta(groups, nextItems, expandedGroupIds);
+    syncPathsToConfig(nextItems);
+    setMissingItemDialog(null);
+    onSelectPath(cleaned);
+  };
+
+  const handleDeleteMissingItem = () => {
+    if (!missingItemDialog) return;
+    const targetId = missingItemDialog.item.id;
+    const nextItems = items.filter((it) => it.id !== targetId);
+    setItems(nextItems);
+    setSelectedItemIds((prev) => {
+      if (!prev.has(targetId)) return prev;
+      const next = new Set(prev);
+      next.delete(targetId);
+      return next;
+    });
+    if (focusedNodeId === targetId) setFocusedNodeId(null);
+    persistTreeMeta(groups, nextItems, expandedGroupIds);
+    syncPathsToConfig(nextItems);
+    setMissingItemDialog(null);
+  };
+
   const handleNodeClick = (e: React.MouseEvent, node: VisibleQANode) => {
     e.stopPropagation();
     containerRef.current?.focus();
@@ -451,7 +615,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
     const item = node.item!;
     setActiveGroupId(item.parentId ?? null);
     setFocusedNodeId(item.id);
-    onSelectPath(item.path);
+    openQuickAccessItem(item);
 
     if (e.shiftKey && anchorItemId) {
       const itemNodes = visibleNodes.filter((v) => v.kind === 'item');
@@ -503,8 +667,9 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
       handlePasteItems(activeGroupId);
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyN' || e.key.toLowerCase() === 'n')) {
       e.preventDefault();
+      e.stopPropagation();
       handleCreateGroup(activeGroupId);
       return;
     }
@@ -527,6 +692,15 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
       return;
     }
 
+    if (e.key === 'Enter' && focusedNodeId) {
+      e.preventDefault();
+      const focused = visibleNodes.find((v) => v.id === focusedNodeId);
+      if (focused?.kind === 'item' && focused.item) {
+        openQuickAccessItem(focused.item);
+      }
+      return;
+    }
+
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const itemNodes = visibleNodes.filter((v) => v.kind === 'item');
@@ -542,7 +716,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
       if (!nextNode || !nextNode.item) return;
 
       setFocusedNodeId(nextNode.id);
-      onSelectPath(nextNode.item.path);
+      openQuickAccessItem(nextNode.item);
 
       const el = nodeElementsRef.current.get(nextNode.id);
       el?.scrollIntoView({ block: 'nearest' });
@@ -683,6 +857,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
             const target = e.target as HTMLElement;
             if (target.closest('[data-qa-node="true"]')) return;
             containerRef.current?.focus();
+            marqueeStartRef.current = { startX: e.clientX, startY: e.clientY };
             setMarquee({
               startX: e.clientX,
               startY: e.clientY,
@@ -1034,9 +1209,158 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = ({
           </div>,
           document.body
         )}
+
+      {/* Missing Quick Access Folder Dialog (Edit / Save / Delete) */}
+      {missingItemDialog &&
+        createPortal(
+          <div
+            className="message-dialog-overlay"
+            onClick={() => setMissingItemDialog(null)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setMissingItemDialog(null);
+              }
+            }}
+          >
+            <div
+              className="message-dialog"
+              style={{ width: '520px', maxWidth: '92vw' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="message-dialog-header" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span>⚠️</span>
+                <span>
+                  {t('explorer.qaFolderNotFoundTitle', {
+                    defaultValue: 'Quick Access Folder Not Found',
+                  })}
+                </span>
+              </div>
+              <div className="message-dialog-body" style={{ whiteSpace: 'normal', wordBreak: 'normal' }}>
+                <p style={{ margin: '0 0 12px 0', color: '#cbd5e1', lineHeight: 1.55, whiteSpace: 'pre-line' }}>
+                  {t('explorer.qaFolderNotFoundDesc', {
+                    defaultValue:
+                      'The selected folder does not exist. It may have been moved, renamed, or deleted. You can edit the folder path below and save, or remove it from Quick Access.',
+                  })}
+                </p>
+
+                {missingItemDialog.item.alias && (
+                  <div style={{ marginBottom: '10px', fontSize: '0.82rem', color: '#94a3b8' }}>
+                    {t('explorer.qaAliasLabel', { defaultValue: 'Name:' })}{' '}
+                    <strong style={{ color: '#e2e8f0' }}>{missingItemDialog.item.alias}</strong>
+                  </div>
+                )}
+
+                <label
+                  style={{
+                    display: 'block',
+                    marginBottom: '6px',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    color: '#94a3b8',
+                  }}
+                >
+                  {t('explorer.qaFolderPathLabel', { defaultValue: 'Folder Path' })}
+                </label>
+
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={missingItemDialog.draftPath}
+                    onChange={(e) =>
+                      setMissingItemDialog((prev) =>
+                        prev ? { ...prev, draftPath: e.target.value, errorMsg: '' } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveMissingItemPath();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setMissingItemDialog(null);
+                      }
+                    }}
+                    autoFocus
+                    style={{
+                      flex: 1,
+                      padding: '8px 10px',
+                      borderRadius: '6px',
+                      border: missingItemDialog.errorMsg
+                        ? '1px solid #f87171'
+                        : '1px solid rgba(148, 163, 184, 0.35)',
+                      backgroundColor: '#020617',
+                      color: '#f8fafc',
+                      fontSize: '0.88rem',
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="message-dialog-button cancel"
+                    onClick={handleBrowseMissingPath}
+                    style={{ padding: '8px 12px', flexShrink: 0 }}
+                  >
+                    {t('explorer.qaBrowse', { defaultValue: 'Browse...' })}
+                  </button>
+                </div>
+
+                {missingItemDialog.errorMsg && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      fontSize: '0.82rem',
+                      color: '#f87171',
+                      fontWeight: 500,
+                    }}
+                  >
+                    {missingItemDialog.errorMsg}
+                  </div>
+                )}
+              </div>
+
+              <div
+                className="message-dialog-footer"
+                style={{ justifyContent: 'space-between', alignItems: 'center' }}
+              >
+                <button
+                  type="button"
+                  onClick={handleDeleteMissingItem}
+                  className="message-dialog-button cancel"
+                  style={{
+                    backgroundColor: 'rgba(239, 68, 68, 0.16)',
+                    border: '1px solid rgba(248, 113, 113, 0.45)',
+                    color: '#fca5a5',
+                  }}
+                >
+                  {t('explorer.qaDeleteItem', { defaultValue: 'Delete from Quick Access' })}
+                </button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setMissingItemDialog(null)}
+                    className="message-dialog-button cancel"
+                  >
+                    {t('common.cancel', { defaultValue: 'Cancel' })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveMissingItemPath}
+                    disabled={missingItemDialog.isChecking}
+                    className="message-dialog-button ok"
+                  >
+                    {t('explorer.qaSavePath', { defaultValue: 'Save' })}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
-};
+});
 
 export default QuickAccessTree;
 

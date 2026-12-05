@@ -39,7 +39,7 @@ struct ProgressPayload {
     filename: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 struct DirectoryEntry {
     name: String,
     path: String,
@@ -122,7 +122,10 @@ async fn search_mft(
     query: String,
     use_regex: bool,
 ) -> Result<Vec<String>, String> {
-    let paths = state.mft.search(&query, use_regex);
+    let mft = state.mft.clone();
+    let paths = tauri::async_runtime::spawn_blocking(move || mft.search(&query, use_regex))
+        .await
+        .map_err(|e| e.to_string())?;
     // PathBuf를 String으로 변환하여 반환
     Ok(paths
         .into_iter()
@@ -904,7 +907,12 @@ async fn read_subdirectories(path: String) -> Result<Vec<SubDirectoryEntry>, Str
         if let Ok(read_dir) = fs::read_dir(&path_buf) {
             for entry in read_dir.filter_map(|e| e.ok()) {
                 if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
+                    let is_dir = ft.is_dir()
+                        || (ft.is_symlink()
+                            && fs::metadata(entry.path())
+                                .map(|m| m.is_dir())
+                                .unwrap_or(false));
+                    if is_dir {
                         result.push(SubDirectoryEntry {
                             name: entry.file_name().to_string_lossy().to_string(),
                             path: entry.path().to_string_lossy().to_string(),
@@ -959,6 +967,196 @@ async fn read_directory(path: String) -> Result<Vec<DirectoryEntry>, String> {
     Ok(entries)
 }
 
+static ACTIVE_SEARCH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone, serde::Serialize)]
+struct SearchBatchPayload {
+    #[serde(rename = "searchId")]
+    search_id: u64,
+    entries: Vec<DirectoryEntry>,
+    scanned: u64,
+}
+
+#[derive(serde::Serialize)]
+struct CancellableSearchResult {
+    entries: Vec<DirectoryEntry>,
+    cancelled: bool,
+    scanned: u64,
+}
+
+#[tauri::command]
+fn cancel_search(search_id: Option<u64>) {
+    if let Some(id) = search_id {
+        let _ = ACTIVE_SEARCH_ID.compare_exchange(
+            id,
+            id.wrapping_add(1),
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    } else {
+        ACTIVE_SEARCH_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+async fn get_files_metadata(
+    paths: Vec<String>,
+    search_id: Option<u64>,
+) -> Result<Vec<DirectoryEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut entries = Vec::with_capacity(paths.len());
+        for full_path in paths {
+            if let Some(id) = search_id {
+                if ACTIVE_SEARCH_ID.load(std::sync::atomic::Ordering::Relaxed) != id {
+                    break;
+                }
+            }
+            let p = Path::new(&full_path);
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| full_path.clone());
+            let metadata = fs::metadata(p).ok();
+            let is_dir = metadata.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+            let is_file = metadata.as_ref().map(|m| m.is_file()).unwrap_or(false);
+            let is_symlink = fs::symlink_metadata(p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            entries.push(DirectoryEntry {
+                name,
+                path: full_path,
+                is_directory: is_dir,
+                is_file,
+                is_symlink,
+                size: metadata.as_ref().map(|m| m.len()).unwrap_or(0),
+                mtime: metadata.as_ref().and_then(|m| to_millis(m.modified())),
+                birthtime: metadata.as_ref().and_then(|m| to_millis(m.created())),
+                atime: metadata.as_ref().and_then(|m| to_millis(m.accessed())),
+                readonly: metadata
+                    .as_ref()
+                    .map(|m| m.permissions().readonly())
+                    .unwrap_or(false),
+            });
+        }
+        entries
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_directories_cancellable(
+    window: Window,
+    paths: Vec<String>,
+    query: String,
+    use_regex: bool,
+    search_id: u64,
+) -> Result<CancellableSearchResult, String> {
+    ACTIVE_SEARCH_ID.store(search_id, std::sync::atomic::Ordering::SeqCst);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let regex = if use_regex {
+            RegexBuilder::new(&query)
+                .case_insensitive(true)
+                .build()
+                .ok()
+        } else {
+            None
+        };
+        let query_lower = query.to_lowercase();
+
+        let mut all_entries: Vec<DirectoryEntry> = Vec::new();
+        let mut pending_batch: Vec<DirectoryEntry> = Vec::new();
+        let mut seen_paths = std::collections::HashSet::<String>::new();
+        let mut scanned: u64 = 0;
+        let mut cancelled = false;
+        let mut last_emit = Instant::now();
+        const MAX_RESULTS: usize = 500;
+
+        'outer: for root in paths {
+            for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+                if ACTIVE_SEARCH_ID.load(std::sync::atomic::Ordering::Relaxed) != search_id {
+                    cancelled = true;
+                    break 'outer;
+                }
+
+                scanned += 1;
+
+                let name_cow = entry.file_name().to_string_lossy();
+                let is_match = if let Some(re) = &regex {
+                    re.is_match(&name_cow)
+                } else {
+                    name_cow.to_lowercase().contains(&query_lower)
+                };
+
+                if is_match {
+                    let full_path = entry.path().to_string_lossy().to_string();
+                    if seen_paths.insert(full_path.clone()) {
+                        let metadata = entry.metadata().ok();
+                        let ft = entry.file_type();
+                        let item = DirectoryEntry {
+                            name: name_cow.into_owned(),
+                            path: full_path,
+                            is_directory: ft.is_dir(),
+                            is_file: ft.is_file(),
+                            is_symlink: ft.is_symlink(),
+                            size: metadata.as_ref().map(|m| m.len()).unwrap_or(0),
+                            mtime: metadata.as_ref().and_then(|m| to_millis(m.modified())),
+                            birthtime: metadata.as_ref().and_then(|m| to_millis(m.created())),
+                            atime: metadata.as_ref().and_then(|m| to_millis(m.accessed())),
+                            readonly: metadata
+                                .as_ref()
+                                .map(|m| m.permissions().readonly())
+                                .unwrap_or(false),
+                        };
+                        all_entries.push(item.clone());
+                        pending_batch.push(item);
+
+                        if all_entries.len() >= MAX_RESULTS {
+                            break 'outer;
+                        }
+                    }
+                }
+
+                if pending_batch.len() >= 25
+                    || (scanned % 256 == 0 && last_emit.elapsed().as_millis() >= 180)
+                {
+                    let batch = std::mem::take(&mut pending_batch);
+                    let _ = window.emit(
+                        "search-progress",
+                        SearchBatchPayload {
+                            search_id,
+                            entries: batch,
+                            scanned,
+                        },
+                    );
+                    last_emit = Instant::now();
+                }
+            }
+        }
+
+        if !pending_batch.is_empty() {
+            let batch = std::mem::take(&mut pending_batch);
+            let _ = window.emit(
+                "search-progress",
+                SearchBatchPayload {
+                    search_id,
+                    entries: batch,
+                    scanned,
+                },
+            );
+        }
+
+        CancellableSearchResult {
+            entries: all_entries,
+            cancelled,
+            scanned,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn search_directory(path: String, query: String, use_regex: bool) -> Result<Vec<String>, String> {
     // CPU 집약적이거나 I/O 작업이 많을 수 있으므로 spawn_blocking 사용
@@ -999,18 +1197,27 @@ async fn search_directory(path: String, query: String, use_regex: bool) -> Resul
     Ok(results)
 }
 
+#[derive(serde::Serialize)]
+struct ClipboardFilesInfo {
+    paths: Vec<String>,
+    op: String, // "copy" | "move"
+    #[serde(rename = "isExternal")]
+    is_external: bool,
+}
+
 #[tauri::command]
-fn copy_files_to_clipboard(paths: Vec<String>) -> Result<(), String> {
+fn copy_files_to_clipboard(paths: Vec<String>, is_cut: Option<bool>) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::ffi::OsStr;
         use std::mem;
         use std::os::windows::ffi::OsStrExt;
         use std::ptr;
-        // HWND와 HANDLE 생성 방식을 수정합니다.
-        use windows::Win32::Foundation::{HANDLE, HWND, POINT};
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
         use windows::Win32::System::DataExchange::{
-            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+            CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+            SetClipboardData,
         };
         use windows::Win32::System::Memory::{
             GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
@@ -1028,10 +1235,19 @@ fn copy_files_to_clipboard(paths: Vec<String>) -> Result<(), String> {
         let paths_size = wide_paths.len() * 2;
         let total_size = dropfiles_size + paths_size;
 
+        const DROPEFFECT_COPY: u32 = 1;
+        const DROPEFFECT_MOVE: u32 = 2;
+        let drop_effect: u32 = if is_cut.unwrap_or(false) {
+            DROPEFFECT_MOVE
+        } else {
+            DROPEFFECT_COPY
+        };
+
         unsafe {
             let h_global = GlobalAlloc(GMEM_MOVEABLE, total_size).map_err(|e| e.to_string())?;
             let ptr = GlobalLock(h_global);
             if ptr.is_null() {
+                let _ = GlobalFree(h_global);
                 return Err("GlobalLock failed".to_string());
             }
 
@@ -1049,20 +1265,199 @@ fn copy_files_to_clipboard(paths: Vec<String>) -> Result<(), String> {
             // 데이터 복사가 끝났으므로 이제 Unlock
             let _ = GlobalUnlock(h_global);
 
+            // Windows 탐색기 호환 Preferred DropEffect (Copy=1, Move=2) 메모리 준비
+            let h_effect: Option<HGLOBAL> = GlobalAlloc(GMEM_MOVEABLE, mem::size_of::<u32>())
+                .ok()
+                .and_then(|h| {
+                    let p = GlobalLock(h);
+                    if p.is_null() {
+                        let _ = GlobalFree(h);
+                        return None;
+                    }
+                    *(p as *mut u32) = drop_effect;
+                    let _ = GlobalUnlock(h);
+                    Some(h)
+                });
+
+            // MHZipy 내부 클립보드 식별 마커 (외부 Windows 탐색기와 구분용)
+            let h_internal_marker: Option<HGLOBAL> =
+                GlobalAlloc(GMEM_MOVEABLE, mem::size_of::<u32>())
+                    .ok()
+                    .and_then(|h| {
+                        let p = GlobalLock(h);
+                        if p.is_null() {
+                            let _ = GlobalFree(h);
+                            return None;
+                        }
+                        *(p as *mut u32) = 1u32;
+                        let _ = GlobalUnlock(h);
+                        Some(h)
+                    });
+
             if OpenClipboard(HWND::default()).is_ok() {
                 let _ = EmptyClipboard();
                 let handle = HANDLE(h_global.0 as isize);
 
                 // SetClipboardData에 핸들을 넘기면, 이후 해당 메모리의 소유권은 시스템이 가집니다.
                 if let Err(e) = SetClipboardData(15, handle) {
+                    let _ = GlobalFree(h_global);
+                    if let Some(he) = h_effect {
+                        let _ = GlobalFree(he);
+                    }
+                    if let Some(hm) = h_internal_marker {
+                        let _ = GlobalFree(hm);
+                    }
                     let _ = CloseClipboard();
                     return Err(format!("SetClipboardData failed: {}", e));
                 }
+
+                // Preferred DropEffect 등록 및 설정 (잘라내기/복사 구분용)
+                if let Some(he) = h_effect {
+                    let fmt_wide: Vec<u16> = OsStr::new("Preferred DropEffect")
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let fmt_id = RegisterClipboardFormatW(PCWSTR(fmt_wide.as_ptr()));
+                    if fmt_id != 0 {
+                        if SetClipboardData(fmt_id, HANDLE(he.0 as isize)).is_err() {
+                            let _ = GlobalFree(he);
+                        }
+                    } else {
+                        let _ = GlobalFree(he);
+                    }
+                }
+
+                // MHZipy 내부 클립보드 마커 기록
+                if let Some(hm) = h_internal_marker {
+                    let marker_wide: Vec<u16> = OsStr::new("MHZipy Internal Clipboard")
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let marker_id = RegisterClipboardFormatW(PCWSTR(marker_wide.as_ptr()));
+                    if marker_id != 0 {
+                        if SetClipboardData(marker_id, HANDLE(hm.0 as isize)).is_err() {
+                            let _ = GlobalFree(hm);
+                        }
+                    } else {
+                        let _ = GlobalFree(hm);
+                    }
+                }
+
                 let _ = CloseClipboard();
             } else {
-                // 클립보드 열기 실패 시 메모리 해제 고려가 필요할 수 있으나,
-                // 일반적으로 GlobalAlloc된 핸들은 시스템에 등록되지 않으면 직접 해제해야 합니다.
+                let _ = GlobalFree(h_global);
+                if let Some(he) = h_effect {
+                    let _ = GlobalFree(he);
+                }
+                if let Some(hm) = h_internal_marker {
+                    let _ = GlobalFree(hm);
+                }
                 return Err("OpenClipboard failed".to_string());
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (paths, is_cut);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_clipboard_files_with_op() -> Result<ClipboardFilesInfo, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::{c_void, OsStr, OsString};
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{HGLOBAL, HWND};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+            RegisterClipboardFormatW,
+        };
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+        const DROPEFFECT_MOVE: u32 = 2;
+
+        unsafe {
+            if OpenClipboard(HWND::default()).is_ok() {
+                let mut paths = Vec::new();
+                let mut op = "copy".to_string();
+                let mut is_external = true;
+
+                // CF_HDROP format is 15
+                if let Ok(h_global) = GetClipboardData(15) {
+                    let h_drop = HDROP(h_global.0);
+                    let count = DragQueryFileW(h_drop, 0xFFFFFFFF, None);
+
+                    for i in 0..count {
+                        let len = DragQueryFileW(h_drop, i, None);
+                        let mut buffer = vec![0u16; (len + 1) as usize];
+                        DragQueryFileW(h_drop, i, Some(&mut buffer));
+
+                        let path = OsString::from_wide(&buffer[..len as usize]);
+                        paths.push(path.to_string_lossy().into_owned());
+                    }
+
+                    // Windows 탐색기의 Preferred DropEffect (잘라내기 여부) 조회
+                    let fmt_wide: Vec<u16> = OsStr::new("Preferred DropEffect")
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let fmt_id = RegisterClipboardFormatW(PCWSTR(fmt_wide.as_ptr()));
+                    if fmt_id != 0 {
+                        if let Ok(h_eff) = GetClipboardData(fmt_id) {
+                            let hg = HGLOBAL(h_eff.0 as *mut c_void);
+                            let ptr = GlobalLock(hg);
+                            if !ptr.is_null() {
+                                let effect = *(ptr as *const u32);
+                                let _ = GlobalUnlock(hg);
+                                if (effect & DROPEFFECT_MOVE) != 0 {
+                                    op = "move".to_string();
+                                }
+                            }
+                        }
+                    }
+
+                    // MHZipy 내부에서 복사/잘라내기한 클립보드인지 확인
+                    let marker_wide: Vec<u16> = OsStr::new("MHZipy Internal Clipboard")
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let marker_id = RegisterClipboardFormatW(PCWSTR(marker_wide.as_ptr()));
+                    if marker_id != 0 && IsClipboardFormatAvailable(marker_id).is_ok() {
+                        is_external = false;
+                    }
+                }
+
+                let _ = CloseClipboard();
+                return Ok(ClipboardFilesInfo {
+                    paths,
+                    op,
+                    is_external,
+                });
+            }
+        }
+    }
+    Ok(ClipboardFilesInfo {
+        paths: Vec::new(),
+        op: "copy".to_string(),
+        is_external: false,
+    })
+}
+
+#[tauri::command]
+fn clear_file_clipboard() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+
+        unsafe {
+            if OpenClipboard(HWND::default()).is_ok() {
+                let _ = EmptyClipboard();
+                let _ = CloseClipboard();
             }
         }
     }
@@ -1071,39 +1466,250 @@ fn copy_files_to_clipboard(paths: Vec<String>) -> Result<(), String> {
 
 #[tauri::command]
 fn get_files_from_clipboard() -> Result<Vec<String>, String> {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-        use windows::Win32::Foundation::HWND;
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
+    Ok(get_clipboard_files_with_op()?.paths)
+}
 
-        unsafe {
-            if OpenClipboard(HWND::default()).is_ok() {
-                // CF_HDROP format is 15
-                let handle = GetClipboardData(15);
-                if let Ok(h_global) = handle {
-                    let h_drop = HDROP(h_global.0);
-                    let count = DragQueryFileW(h_drop, 0xFFFFFFFF, None);
-                    let mut paths = Vec::new();
+/// 파일 존재 여부를 단일 IPC로 일괄 검사하여 존재하지 않는 경로 목록을 반환합니다.
+#[tauri::command]
+async fn check_paths_exist(paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .filter(|p| !Path::new(p).exists())
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
 
-                    for i in 0..count {
-                        let len = DragQueryFileW(h_drop, i, None);
-                        let mut buffer = vec![0u16; (len + 1) as usize];
-                        DragQueryFileW(h_drop, i, Some(&mut buffer));
-                        
-                        let path = OsString::from_wide(&buffer[..len as usize]);
-                        paths.push(path.to_string_lossy().into_owned());
-                    }
-                    let _ = CloseClipboard();
-                    return Ok(paths);
-                }
-                let _ = CloseClipboard();
+fn resolve_unique_dest_path(target_dir: &Path, file_name: &str) -> PathBuf {
+    let candidate = target_dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let (base, ext) = match file_name.rfind('.') {
+        Some(idx) if idx > 0 => (&file_name[..idx], &file_name[idx..]),
+        _ => (file_name, ""),
+    };
+
+    let mut counter = 1u32;
+    loop {
+        let next_name = format!("{}_{}{}", base, counter, ext);
+        let next_path = target_dir.join(&next_name);
+        if !next_path.exists() {
+            return next_path;
+        }
+        counter += 1;
+    }
+}
+
+fn copy_entry_recursive_sync(src: &Path, dst: &Path) -> Result<(), String> {
+    let meta = fs::metadata(src).map_err(|e| format!("Failed to read '{}': {}", src.display(), e))?;
+    if meta.is_dir() {
+        fs::create_dir_all(dst)
+            .map_err(|e| format!("Failed to create directory '{}': {}", dst.display(), e))?;
+        let entries = fs::read_dir(src)
+            .map_err(|e| format!("Failed to read directory '{}': {}", src.display(), e))?;
+        for entry in entries.filter_map(|e| e.ok()) {
+            let child_src = entry.path();
+            let child_dst = dst.join(entry.file_name());
+            copy_entry_recursive_sync(&child_src, &child_dst)?;
+        }
+    } else {
+        fs::copy(src, dst)
+            .map_err(|e| format!("Failed to copy '{}' to '{}': {}", src.display(), dst.display(), e))?;
+    }
+    Ok(())
+}
+
+/// 폴더/파일 복사 및 이동을 단일 Rust 백그라운드 작업으로 일괄 수행 (JS 파일별 IPC 왕복 제거 + SHChangeNotify 자동 통지)
+#[tauri::command]
+async fn paste_entries_batch(
+    source_paths: Vec<String>,
+    target_dir: String,
+    op: String,
+) -> Result<Vec<String>, String> {
+    let is_move = op.eq_ignore_ascii_case("move");
+    let target_dir_clone = target_dir.clone();
+
+    let (created_paths, moved_sources) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<String>, Vec<String>), String> {
+        let target_path = PathBuf::from(&target_dir_clone);
+        let norm_target = target_dir_clone
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase();
+
+        // 자기 자신 또는 하위 폴더로 복사/이동 방지
+        for src in &source_paths {
+            let norm_src = src.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+            if norm_target == norm_src {
+                return Err(format!("Cannot {} a folder into itself.", op));
+            }
+            if norm_target.starts_with(&format!("{}\\", norm_src)) {
+                let name = Path::new(src)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| src.clone());
+                return Err(format!("Cannot {} folder '{}' into its own subfolder.", op, name));
             }
         }
+
+        let mut created = Vec::with_capacity(source_paths.len());
+        let mut moved = Vec::new();
+
+        for src_str in source_paths {
+            let src_path = Path::new(&src_str);
+            let src_name = src_path
+                .file_name()
+                .ok_or_else(|| format!("Invalid source path: {}", src_str))?
+                .to_string_lossy()
+                .into_owned();
+
+            // 같은 폴더로 이동하는 경우 무시
+            if is_move {
+                if let Some(parent) = src_path.parent() {
+                    let norm_parent = parent
+                        .to_string_lossy()
+                        .replace('/', "\\")
+                        .trim_end_matches('\\')
+                        .to_lowercase();
+                    if norm_parent == norm_target {
+                        continue;
+                    }
+                }
+            }
+
+            let dest_path = resolve_unique_dest_path(&target_path, &src_name);
+
+            if is_move {
+                if fs::rename(src_path, &dest_path).is_err() {
+                    // 다른 드라이브 간 이동 폴백: 복사 후 원본 삭제
+                    copy_entry_recursive_sync(src_path, &dest_path)?;
+                    if src_path.is_dir() {
+                        fs::remove_dir_all(src_path)
+                            .map_err(|e| format!("Failed to remove source directory '{}': {}", src_str, e))?;
+                    } else {
+                        fs::remove_file(src_path)
+                            .map_err(|e| format!("Failed to remove source file '{}': {}", src_str, e))?;
+                    }
+                }
+                moved.push(src_str);
+            } else {
+                copy_entry_recursive_sync(src_path, &dest_path)?;
+            }
+
+            created.push(dest_path.to_string_lossy().into_owned());
+        }
+
+        Ok((created, moved))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if !created_paths.is_empty() || !moved_sources.is_empty() {
+        let _ = notify_shell_change(
+            if moved_sources.is_empty() { None } else { Some(moved_sources) },
+            if created_paths.is_empty() { None } else { Some(created_paths.clone()) },
+            Some(vec![target_dir]),
+        )
+        .await;
     }
-    Ok(Vec::new())
+
+    Ok(created_paths)
+}
+
+/// Windows 탐색기(Shell)에 파일 이동/복사/삭제 변경 사항을 즉시 통지하여 열린 탐색기 창이 자동 갱신되도록 합니다.
+#[tauri::command]
+async fn notify_shell_change(
+    removed_paths: Option<Vec<String>>,
+    created_paths: Option<Vec<String>>,
+    updated_dirs: Option<Vec<String>>,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::collections::HashSet;
+            use std::ffi::{c_void, OsStr};
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::UI::Shell::{
+                SHChangeNotify, SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_UPDATEDIR,
+                SHCNF_FLUSHNOWAIT, SHCNF_PATHW,
+            };
+
+            let to_wide = |s: &str| -> Vec<u16> {
+                OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+            };
+
+            let mut dirs_to_update: HashSet<String> = HashSet::new();
+
+            if let Some(removed) = removed_paths {
+                for p in removed {
+                    let clean = p.replace('/', "\\");
+                    let wide = to_wide(&clean);
+                    unsafe {
+                        SHChangeNotify(
+                            SHCNE_DELETE,
+                            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                            Some(wide.as_ptr() as *const c_void),
+                            None,
+                        );
+                    }
+                    if let Some(parent) = Path::new(&clean).parent() {
+                        dirs_to_update.insert(parent.to_string_lossy().into_owned());
+                    }
+                }
+            }
+
+            if let Some(created) = created_paths {
+                for p in created {
+                    let clean = p.replace('/', "\\");
+                    let wide = to_wide(&clean);
+                    let event = if Path::new(&clean).is_dir() {
+                        SHCNE_MKDIR
+                    } else {
+                        SHCNE_CREATE
+                    };
+                    unsafe {
+                        SHChangeNotify(
+                            event,
+                            SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                            Some(wide.as_ptr() as *const c_void),
+                            None,
+                        );
+                    }
+                    if let Some(parent) = Path::new(&clean).parent() {
+                        dirs_to_update.insert(parent.to_string_lossy().into_owned());
+                    }
+                }
+            }
+
+            if let Some(dirs) = updated_dirs {
+                for d in dirs {
+                    dirs_to_update.insert(d.replace('/', "\\"));
+                }
+            }
+
+            for dir in dirs_to_update {
+                let wide = to_wide(&dir);
+                unsafe {
+                    SHChangeNotify(
+                        SHCNE_UPDATEDIR,
+                        SHCNF_PATHW | SHCNF_FLUSHNOWAIT,
+                        Some(wide.as_ptr() as *const c_void),
+                        None,
+                    );
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (removed_paths, created_paths, updated_dirs);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -3132,10 +3738,13 @@ fn open_safe_web_folder_window(
             if (crumbs.length > 0 && !rootBreadcrumbs) {{
                 rootBreadcrumbs = crumbs.slice();
             }}
+            const wasNonEmpty = relativeSubpath.length > 0;
             relativeSubpath = [];
             navHistoryMap.set(window.location.pathname, []);
-            syncDownloadStateToHost();
-            updateSubpathBarUI();
+            if (wasNonEmpty) {{
+                syncDownloadStateToHost();
+                updateSubpathBarUI();
+            }}
             return;
         }}
 
@@ -5324,9 +5933,17 @@ pub fn run() {
             read_directory,
             read_subdirectories,
             search_directory,
+            search_directories_cancellable,
+            cancel_search,
+            get_files_metadata,
             copy_files_to_clipboard,
             open_in_explorer,
             get_files_from_clipboard,
+            get_clipboard_files_with_op,
+            clear_file_clipboard,
+            notify_shell_change,
+            check_paths_exist,
+            paste_entries_batch,
             get_license_info,
             activate_license,
             get_web_app_url,
