@@ -2433,10 +2433,14 @@ fn prewarm_pdf_viewer(app: AppHandle) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliTargetKind {
+    Folder,
+    Zip,
     Pdf,
     Markdown,
     Image,
     Video,
+    PowerShell,
+    OtherFile,
 }
 
 #[derive(Debug, Clone)]
@@ -2446,50 +2450,124 @@ pub struct CliFileTarget {
     pub title: Option<String>,
 }
 
-fn detect_cli_target_kind(path_str: &str) -> Option<CliTargetKind> {
-    let p = Path::new(path_str);
-    let ext = p.extension()?.to_str()?.to_lowercase();
-    match ext.as_str() {
-        "pdf" => Some(CliTargetKind::Pdf),
-        "md" | "markdown" | "mdown" | "mkdn" | "mdx" | "txt" | "text" | "log" => {
-            Some(CliTargetKind::Markdown)
-        }
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "ico" | "tiff" | "tif" | "gif" | "svg" | "avif" | "jfif" => {
-            Some(CliTargetKind::Image)
-        }
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "flv" | "m4v" | "3gp" | "ts" | "asf" | "rmvb"
-        | "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" => {
-            Some(CliTargetKind::Video)
-        }
-        _ => None,
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingExplorerNav {
+    pub folder_path: String,
+    pub select_path: Option<String>,
+    pub open_zip_path: Option<String>,
+}
+
+fn pending_explorer_nav_slot() -> &'static std::sync::Mutex<Option<PendingExplorerNav>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<PendingExplorerNav>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[tauri::command]
+fn take_pending_cli_navigation() -> Option<PendingExplorerNav> {
+    pending_explorer_nav_slot()
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+fn strip_windows_verbatim_prefix(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
     }
 }
 
-/// CLI 인자 배열에서 대상 파일(PDF, MD, TXT, Image, Video 등) 목록과 autostart 플래그를 추출합니다.
+fn resolve_cli_path(raw: &str, cwd: Option<&str>) -> String {
+    let mut cleaned = raw.trim().trim_matches('"').to_string();
+    if cleaned.is_empty() {
+        return cleaned;
+    }
+
+    // "C:" 형태의 드라이브 문자는 "C:\"로 정규화
+    if cleaned.len() == 2
+        && cleaned.as_bytes()[0].is_ascii_alphabetic()
+        && cleaned.as_bytes()[1] == b':'
+    {
+        cleaned.push('\\');
+    }
+
+    let candidate = {
+        let p = Path::new(&cleaned);
+        if p.is_relative() {
+            let base_opt = cwd
+                .map(|b| b.trim().trim_matches('"'))
+                .filter(|b| !b.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_dir().ok());
+            if let Some(base) = base_opt {
+                base.join(p)
+            } else {
+                p.to_path_buf()
+            }
+        } else {
+            p.to_path_buf()
+        }
+    };
+
+    if let Ok(canon) = std::fs::canonicalize(&candidate) {
+        return strip_windows_verbatim_prefix(&canon);
+    }
+
+    let mut fallback = candidate.to_string_lossy().replace('/', "\\");
+    while fallback.len() > 3 && fallback.ends_with('\\') {
+        fallback.pop();
+    }
+    fallback
+}
+
+fn detect_cli_target_kind(path_str: &str) -> Option<CliTargetKind> {
+    let p = Path::new(path_str);
+
+    // 1. 실제 존재하는 폴더는 이름에 점(.)이 있어도 폴더로 우선 인식
+    if p.is_dir() {
+        return Some(CliTargetKind::Folder);
+    }
+
+    // 2. 확장자 기반 전용 뷰어 / 압축 파일 / 스크립트 매핑
+    if let Some(ext) = p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()) {
+        match ext.as_str() {
+            "pdf" => return Some(CliTargetKind::Pdf),
+            "md" | "markdown" | "mdown" | "mkdn" | "mdx" | "txt" | "text" | "log" => {
+                return Some(CliTargetKind::Markdown);
+            }
+            "jpg" | "jpeg" | "png" | "webp" | "bmp" | "ico" | "tiff" | "tif" | "gif" | "svg"
+            | "avif" | "jfif" => {
+                return Some(CliTargetKind::Image);
+            }
+            "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "flv" | "m4v" | "3gp" | "ts"
+            | "asf" | "rmvb" | "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" => {
+                return Some(CliTargetKind::Video);
+            }
+            "zip" => return Some(CliTargetKind::Zip),
+            "ps1" => return Some(CliTargetKind::PowerShell),
+            _ => {}
+        }
+    }
+
+    // 3. 그 외 실제 존재하는 일반 파일은 탐색기에서 상위 폴더를 열고 해당 파일을 선택
+    if p.is_file() {
+        return Some(CliTargetKind::OtherFile);
+    }
+
+    None
+}
+
+/// CLI 인자 배열에서 대상 폴더/파일(Folder, ZIP, PDF, MD, TXT, Image, Video, PS1 등) 목록과 autostart 플래그를 추출합니다.
 fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bool) {
     let mut targets = Vec::new();
     let mut global_title: Option<String> = None;
     let mut is_autostart = false;
-
-    let resolve_path = |raw: &str| -> String {
-        let cleaned = raw.trim().trim_matches('"').to_string();
-        if cleaned.is_empty() {
-            return cleaned;
-        }
-        let p = Path::new(&cleaned);
-        if p.is_relative() {
-            if let Some(base) = cwd {
-                let base_trimmed = base.trim().trim_matches('"');
-                if !base_trimmed.is_empty() {
-                    return Path::new(base_trimmed)
-                        .join(p)
-                        .to_string_lossy()
-                        .into_owned();
-                }
-            }
-        }
-        cleaned
-    };
 
     let mut i = 1;
     while i < args.len() {
@@ -2502,8 +2580,38 @@ fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bo
             i += 1;
         } else if arg_trimmed.eq_ignore_ascii_case("--autostart") {
             is_autostart = true;
+        } else if (arg_trimmed == "--folder" || arg_trimmed == "--dir") && i + 1 < args.len() {
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
+            if !resolved.is_empty() {
+                targets.push(CliFileTarget {
+                    path: resolved,
+                    kind: CliTargetKind::Folder,
+                    title: None,
+                });
+            }
+            i += 1;
+        } else if (arg_trimmed == "--zip" || arg_trimmed == "--archive") && i + 1 < args.len() {
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
+            if !resolved.is_empty() {
+                targets.push(CliFileTarget {
+                    path: resolved,
+                    kind: CliTargetKind::Zip,
+                    title: None,
+                });
+            }
+            i += 1;
+        } else if (arg_trimmed == "--ps" || arg_trimmed == "--powershell") && i + 1 < args.len() {
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
+            if !resolved.is_empty() {
+                targets.push(CliFileTarget {
+                    path: resolved,
+                    kind: CliTargetKind::PowerShell,
+                    title: None,
+                });
+            }
+            i += 1;
         } else if arg_trimmed == "--pdf-viewer" && i + 1 < args.len() {
-            let resolved = resolve_path(&args[i + 1]);
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
             if !resolved.is_empty() {
                 targets.push(CliFileTarget {
                     path: resolved,
@@ -2512,8 +2620,10 @@ fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bo
                 });
             }
             i += 1;
-        } else if (arg_trimmed == "--md-editor" || arg_trimmed == "--markdown-editor") && i + 1 < args.len() {
-            let resolved = resolve_path(&args[i + 1]);
+        } else if (arg_trimmed == "--md-editor" || arg_trimmed == "--markdown-editor")
+            && i + 1 < args.len()
+        {
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
             if !resolved.is_empty() {
                 targets.push(CliFileTarget {
                     path: resolved,
@@ -2523,7 +2633,7 @@ fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bo
             }
             i += 1;
         } else if arg_trimmed == "--image-viewer" && i + 1 < args.len() {
-            let resolved = resolve_path(&args[i + 1]);
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
             if !resolved.is_empty() {
                 targets.push(CliFileTarget {
                     path: resolved,
@@ -2533,7 +2643,7 @@ fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bo
             }
             i += 1;
         } else if arg_trimmed == "--video-player" && i + 1 < args.len() {
-            let resolved = resolve_path(&args[i + 1]);
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
             if !resolved.is_empty() {
                 targets.push(CliFileTarget {
                     path: resolved,
@@ -2543,7 +2653,7 @@ fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bo
             }
             i += 1;
         } else if !arg_trimmed.starts_with('-') {
-            let resolved = resolve_path(arg_trimmed);
+            let resolved = resolve_cli_path(arg_trimmed, cwd);
             if !resolved.is_empty() {
                 if let Some(kind) = detect_cli_target_kind(&resolved) {
                     targets.push(CliFileTarget {
@@ -2920,13 +3030,208 @@ fn open_video_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>)
     });
 }
 
-fn open_cli_target_file(app: &AppHandle, target: &CliFileTarget) {
-    match target.kind {
-        CliTargetKind::Pdf => open_pdf_viewer(app, &target.path, target.title.as_deref()),
-        CliTargetKind::Markdown => open_markdown_viewer(app, &target.path, target.title.as_deref()),
-        CliTargetKind::Image => open_image_viewer(app, &target.path, target.title.as_deref()),
-        CliTargetKind::Video => open_video_viewer(app, &target.path, target.title.as_deref()),
+fn open_powershell_manager_cli(app: &AppHandle, script_path: &str) {
+    let clean_path = script_path.trim().trim_matches('"').to_string();
+    if clean_path.is_empty() {
+        return;
     }
+    let working_dir = Path::new(&clean_path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    const PS_MANAGER_LABEL: &str = "powershell-manager";
+    if let Some(existing_win) = app.get_webview_window(PS_MANAGER_LABEL) {
+        focus_webview_window(&existing_win);
+        let _ = app.emit(
+            "mhz-ps-manager-context",
+            serde_json::json!({
+                "workingDir": working_dir,
+                "selectedFiles": [clean_path],
+                "scriptFilePath": clean_path,
+                "appExePath": "",
+            }),
+        );
+        return;
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let escaped_wd = working_dir.replace('\\', "\\\\").replace('\'', "\\'");
+        let escaped_script = clean_path.replace('\\', "\\\\").replace('\'', "\\'");
+        let init_script = format!(
+            "window.__INITIAL_VIEW__ = 'powershell-manager'; window.__INITIAL_WORKING_DIR__ = '{}'; window.__INITIAL_SCRIPT_FILE_PATH__ = '{}';",
+            escaped_wd, escaped_script
+        );
+        let query = format!(
+            "index.html?view=powershell-manager&workingDir={}&scriptFilePath={}",
+            urlencoding::encode(&working_dir),
+            urlencoding::encode(&clean_path)
+        );
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            PS_MANAGER_LABEL,
+            tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
+        )
+        .initialization_script(&init_script)
+        .title("⚡ MHZipy Command Studio — PowerShell & App Launcher")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(760.0, 520.0)
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                focus_webview_window(&win);
+                println!("PowerShell manager opened: {}", clean_path);
+            }
+            Err(e) => eprintln!("Failed to open PowerShell Manager window: {}", e),
+        }
+    });
+}
+
+fn spawn_additional_explorer_window(
+    app: &AppHandle,
+    folder_path: &str,
+    select_path: Option<&str>,
+    open_zip_path: Option<&str>,
+) {
+    static EXTRA_WIN_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let count = EXTRA_WIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let label = format!("cli-win-{}", count);
+    let folder = folder_path.to_string();
+    let select = select_path.map(|s| s.to_string());
+    let open_zip = open_zip_path.map(|s| s.to_string());
+    let app_clone = app.clone();
+
+    std::thread::spawn(move || {
+        let mut query = format!("index.html?path={}", urlencoding::encode(&folder));
+        if let Some(ref sel) = select {
+            query.push_str("&select=");
+            query.push_str(&urlencoding::encode(sel));
+        }
+        if let Some(ref zip) = open_zip {
+            query.push_str("&openZip=");
+            query.push_str(&urlencoding::encode(zip));
+        }
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
+        )
+        .title(format!("MHZipy - {}", folder))
+        .inner_size(1280.0, 960.0)
+        .disable_drag_drop_handler()
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => focus_webview_window(&win),
+            Err(e) => eprintln!("Failed to spawn additional explorer window: {}", e),
+        }
+    });
+}
+
+fn open_explorer_nav_target(
+    app: &AppHandle,
+    folder_path: &str,
+    select_path: Option<&str>,
+    open_zip_path: Option<&str>,
+    is_cold_start: bool,
+    use_new_window: bool,
+) {
+    if use_new_window {
+        spawn_additional_explorer_window(app, folder_path, select_path, open_zip_path);
+        return;
+    }
+
+    if is_cold_start {
+        if let Ok(mut guard) = pending_explorer_nav_slot().lock() {
+            *guard = Some(PendingExplorerNav {
+                folder_path: folder_path.to_string(),
+                select_path: select_path.map(|s| s.to_string()),
+                open_zip_path: open_zip_path.map(|s| s.to_string()),
+            });
+        }
+        if let Some(main_win) = app.get_webview_window("main") {
+            focus_webview_window(&main_win);
+        }
+        return;
+    }
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        focus_webview_window(&main_win);
+        let _ = app.emit(
+            "mhz-navigate-folder",
+            serde_json::json!({
+                "folderPath": folder_path,
+                "selectPath": select_path,
+                "openZipPath": open_zip_path,
+            }),
+        );
+    } else {
+        spawn_additional_explorer_window(app, folder_path, select_path, open_zip_path);
+    }
+}
+
+/// CLI 타겟 목록을 각 유형에 맞는 뷰어 또는 탐색기 창으로 열고, 메인 탐색기 창을 표시해야 하는지 반환합니다.
+fn open_cli_targets(app: &AppHandle, targets: &[CliFileTarget], is_cold_start: bool) -> bool {
+    let mut explorer_opened_count = 0usize;
+
+    for target in targets {
+        match target.kind {
+            CliTargetKind::Pdf => open_pdf_viewer(app, &target.path, target.title.as_deref()),
+            CliTargetKind::Markdown => {
+                open_markdown_viewer(app, &target.path, target.title.as_deref())
+            }
+            CliTargetKind::Image => open_image_viewer(app, &target.path, target.title.as_deref()),
+            CliTargetKind::Video => open_video_viewer(app, &target.path, target.title.as_deref()),
+            CliTargetKind::PowerShell => open_powershell_manager_cli(app, &target.path),
+            CliTargetKind::Folder => {
+                let use_new = explorer_opened_count > 0;
+                explorer_opened_count += 1;
+                open_explorer_nav_target(app, &target.path, None, None, is_cold_start, use_new);
+            }
+            CliTargetKind::Zip => {
+                let parent = Path::new(&target.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "C:\\".to_string());
+                let use_new = explorer_opened_count > 0;
+                explorer_opened_count += 1;
+                open_explorer_nav_target(
+                    app,
+                    &parent,
+                    Some(&target.path),
+                    Some(&target.path),
+                    is_cold_start,
+                    use_new,
+                );
+            }
+            CliTargetKind::OtherFile => {
+                let parent = Path::new(&target.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "C:\\".to_string());
+                let use_new = explorer_opened_count > 0;
+                explorer_opened_count += 1;
+                open_explorer_nav_target(
+                    app,
+                    &parent,
+                    Some(&target.path),
+                    None,
+                    is_cold_start,
+                    use_new,
+                );
+            }
+        }
+    }
+
+    explorer_opened_count > 0
 }
 
 /// Windows 탐색기의 '연결 프로그램' 및 파일 확장자 연결을 레지스트리에 자동 등록합니다.
@@ -2952,6 +3257,8 @@ fn register_windows_file_associations() {
     let all_exts = [
         // PDF
         ".pdf",
+        // Archive
+        ".zip",
         // Markdown & Text
         ".md", ".markdown", ".mdown", ".mkdn", ".mdx", ".txt", ".text", ".log",
         // Images
@@ -2959,10 +3266,12 @@ fn register_windows_file_associations() {
         // Media (Video & Audio)
         ".mp4", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".m4v", ".3gp", ".ts", ".asf", ".rmvb",
         ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".wma",
+        // PowerShell
+        ".ps1",
     ];
 
     let open_cmd = format!("\"{}\" \"%1\"", current_exe);
-    const ASSOC_VERSION: &str = "1";
+    const ASSOC_VERSION: &str = "2";
 
     // 이미 동일한 실행 경로와 버전으로 등록되어 있으면 90여 개 레지스트리 재기록을 생략
     let already_registered = classes
@@ -5682,11 +5991,9 @@ pub fn run() {
             let (file_targets, is_autostart) = parse_cli_args(&argv, Some(&cwd));
 
             if !file_targets.is_empty() {
-                for target in &file_targets {
-                    open_cli_target_file(app, target);
-                }
+                open_cli_targets(app, &file_targets, false);
             } else if !is_autostart {
-                // 파일 타겟이 아니면 기존 메인 윈도우를 보여줌
+                // 파일/폴더 타겟이 아니면 기존 메인 윈도우를 보여줌
                 if let Some(window) = app.get_webview_window("main") {
                     focus_webview_window(&window);
                 }
@@ -5716,25 +6023,25 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             std::thread::spawn(register_windows_file_associations);
 
-            // CLI 인자 파싱 — 지원 파일 경로가 있으면 해당 전용 뷰어 모드로 진입
+            // CLI 인자 파싱 — 폴더/압축파일/지원 파일 경로가 있으면 해당 모드/뷰어로 진입
             let args: Vec<String> = std::env::args().collect();
             let (file_targets, is_autostart) = parse_cli_args(&args, None);
 
-            // 파일 타겟 경로가 있으면 해당 뷰어 윈도우 열기
-            if !file_targets.is_empty() {
-                for target in &file_targets {
-                    open_cli_target_file(app.handle(), target);
-                }
+            // 타겟 경로가 있으면 각 유형에 맞는 탐색기/뷰어 윈도우 열기
+            let has_explorer_target = if !file_targets.is_empty() {
+                open_cli_targets(app.handle(), &file_targets, true)
             } else {
                 // 초기 메인 창 로딩과 경합하지 않도록 2.5초 후 PDF 뷰어 대기 윈도우 예열
                 prewarm_pdf_viewer_with_delay(app.handle().clone(), 2500);
-            }
+                false
+            };
 
             // 항상 메인 윈도우와 Tray를 설정 (최초 실행 시)
             {
                 if let Some(main_window) = app.get_webview_window("main") {
-                    // 지원 파일을 직접 열어서 기동한 경우 메인 창은 띄우지 않고 Tray 상주 상태 유지
-                    if !is_autostart && file_targets.is_empty() {
+                    // 폴더/ZIP/일반파일 타겟이거나 일반 실행인 경우 메인 창 표시,
+                    // 전용 뷰어(PDF/MD/이미지/동영상/PS1)만 직접 연 경우 메인 창은 Tray 상주 유지
+                    if has_explorer_target || (!is_autostart && file_targets.is_empty()) {
                         let _ = main_window.show();
                     }
                 }
@@ -5969,6 +6276,7 @@ pub fn run() {
             get_system_printers,
             open_printer_properties,
             open_pdf_viewer_window,
+            take_pending_cli_navigation,
             open_pdf_print_dialog,
             execute_webview_print,
             open_safe_web_folder_window,

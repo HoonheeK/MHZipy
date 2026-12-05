@@ -506,9 +506,14 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
   useEffect(() => {
     if (externalPath) {
-      if (externalPath !== selected) {
-        setSelected(externalPath);
-        setSelectedPaths(new Set([externalPath]));
+      const cleaned = cleanDisplayPath(externalPath);
+      if (cleaned) {
+        ensureAncestorsExpanded(cleaned);
+        if (cleaned !== selected) {
+          setSelected(cleaned);
+          setSelectedPaths(new Set([cleaned]));
+        }
+        setScrollToTarget({ path: cleaned, seq: Date.now() });
       }
       if (externalSelect) {
         setFilesSelected(new Set([externalSelect]));
@@ -516,7 +521,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         setFilesSelected(new Set());
       }
     }
-  }, [externalPath, externalSelect]);
+  }, [externalPath, externalSelect, ensureAncestorsExpanded]);
 
 
   useEffect(() => {

@@ -95,6 +95,7 @@ function App() {
   const [currentPath, setCurrentPath] = useState<string>('');
   const [requestedPath, setRequestedPath] = useState<string | undefined>(undefined);
   const [requestedSelect, setRequestedSelect] = useState<string | undefined>(undefined);
+  const [pendingOpenZip, setPendingOpenZip] = useState<string | null>(null);
   const [licenseInfo, setLicenseInfo] = useState<LicenseInfo | null>(null);
   const [globalAlert, setGlobalAlert] = useState<{title: string, message: string} | null>(null);
   const [globalConfirm, setGlobalConfirm] = useState<{title: string, message: string, onConfirm: () => void} | null>(null);
@@ -257,16 +258,38 @@ function App() {
     const initConfig = async () => {
       let shouldCheckUpdates = true;
       try {
-        // 1. URL 파라미터 우선 처리 (설정 로드 실패와 무관하게 동작해야 함)
+        // 1. URL 파라미터 및 CLI 최초 실행(cold start) 인자 우선 처리 (설정 로드 실패와 무관하게 동작해야 함)
         const params = new URLSearchParams(window.location.search);
-        const pathParam = params.get('path');
-        const selectParam = params.get('select');
+        let initialFolderPath = params.get('path');
+        let initialSelectPath = params.get('select');
+        let initialOpenZipPath = params.get('openZip');
 
-        if (pathParam) {
+        if (!initialFolderPath) {
+          try {
+            const pendingCli = await invoke<{
+              folderPath: string;
+              selectPath?: string | null;
+              openZipPath?: string | null;
+            } | null>('take_pending_cli_navigation');
+            if (pendingCli?.folderPath) {
+              initialFolderPath = pendingCli.folderPath;
+              if (pendingCli.selectPath) initialSelectPath = pendingCli.selectPath;
+              if (pendingCli.openZipPath) initialOpenZipPath = pendingCli.openZipPath;
+            }
+          } catch (e) {
+            console.warn('[App] CLI 초기 네비게이션 조회 실패:', e);
+          }
+        }
+
+        if (initialFolderPath) {
           setCurrentView('folder');
-          setRequestedPath(pathParam);
-          if (selectParam) {
-            setRequestedSelect(selectParam);
+          setRequestedPath(initialFolderPath);
+          setCurrentPath(initialFolderPath);
+          if (initialSelectPath) {
+            setRequestedSelect(initialSelectPath);
+          }
+          if (initialOpenZipPath) {
+            setPendingOpenZip(initialOpenZipPath);
           }
         }
 
@@ -290,8 +313,8 @@ function App() {
             i18n.changeLanguage(parsed.language);
           }
 
-          // URL 경로가 없을 때만 저장된 기본 뷰/경로 사용
-          if (!pathParam) {
+          // URL/CLI 경로가 없을 때만 저장된 기본 뷰/경로 사용
+          if (!initialFolderPath) {
             if (parsed.view) setCurrentView(parsed.view);
             if (parsed.defaultPath && !currentPath) {
               setCurrentPath(parsed.defaultPath);
@@ -523,15 +546,18 @@ function App() {
     });
 
     let unlistenNav: UnlistenFn | undefined;
-    listen<{ folderPath: string; selectPath?: string }>('mhz-navigate-folder', async (event) => {
-      const { folderPath, selectPath } = event.payload;
+    listen<{ folderPath: string; selectPath?: string | null; openZipPath?: string | null }>('mhz-navigate-folder', async (event) => {
+      const { folderPath, selectPath, openZipPath } = event.payload;
       if (folderPath) {
+        setCurrentView('folder');
         setRequestedPath(folderPath);
-        if (selectPath) {
-          setRequestedSelect(selectPath);
+        setRequestedSelect(selectPath || undefined);
+        if (openZipPath) {
+          setPendingOpenZip(openZipPath);
         }
         try {
           const mainWin = getCurrentWebviewWindow();
+          await mainWin.show();
           await mainWin.unminimize();
           await mainWin.setFocus();
         } catch {}
@@ -566,6 +592,19 @@ function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
+
+  // CLI 또는 URL 인자로 ZIP 파일이 지정된 경우 FileList 마운트 이후 ZIP 뷰어 다이얼로그 자동 오픈
+  useEffect(() => {
+    if (!configLoaded || !pendingOpenZip) return;
+    const targetZip = pendingOpenZip;
+    const timer = setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent('mhz-file-action', { detail: { action: 'open-zip', path: targetZip } })
+      );
+      setPendingOpenZip(null);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [configLoaded, pendingOpenZip]);
 
   if (!configLoaded) return null;
 

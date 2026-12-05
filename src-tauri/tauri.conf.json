@@ -54,6 +54,14 @@
       },
       {
         "ext": [
+          "zip"
+        ],
+        "name": "ZIP Archive",
+        "description": "ZIP Compressed Archive",
+        "role": "Editor"
+      },
+      {
+        "ext": [
           "md",
           "markdown",
           "mdown",

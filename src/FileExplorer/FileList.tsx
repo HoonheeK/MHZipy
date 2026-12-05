@@ -1356,13 +1356,36 @@ const FileList = memo(function FileList({
     t,
   };
 
+  const openZipFileRef = useRef<((file: FileData) => Promise<void>) | null>(null);
+
   useEffect(() => {
     const handleMhzAction = (e: Event) => {
-      const customEvent = e as CustomEvent<{ action: string }>;
+      const customEvent = e as CustomEvent<{ action: string; path?: string }>;
       const action = customEvent.detail?.action;
       const cur = actionHandlersRef.current;
 
-      // SearchView 내부의 숨겨진 FileList(filesOverride + path=null)는 생성 액션을 가로채지 않도록 무시
+      // SearchView 내부의 숨겨진 FileList(filesOverride + path=null)는 외부 액션을 가로채지 않도록 무시
+      if (action === 'open-zip') {
+        if (cur.hasFilesOverride) return;
+        const zipTargetPath = customEvent.detail?.path;
+        if (zipTargetPath && openZipFileRef.current) {
+          const name = zipTargetPath.split(/[/\\]/).pop() || zipTargetPath;
+          openZipFileRef.current({
+            name,
+            path: zipTargetPath,
+            size: 0,
+            extension: 'zip',
+            type: 'ZIP File',
+            mtime: null,
+            birthtime: null,
+            atime: null,
+            readonly: false,
+            isDirectory: false,
+          });
+        }
+        return;
+      }
+
       if (action === 'new-folder') {
         if (cur.hasFilesOverride) return;
         if (cur.canWriteToCurrentPath) {
@@ -1465,6 +1488,7 @@ const FileList = memo(function FileList({
       setErrorDialogOpen(true);
     }
   };
+  openZipFileRef.current = openZipFile;
 
   const openWithBuiltInAppChecked = async (
     appType: 'markdown' | 'image' | 'pdf' | 'video' | 'zip' | 'powershell',
