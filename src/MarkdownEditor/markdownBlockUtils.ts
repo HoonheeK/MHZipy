@@ -179,6 +179,9 @@ export const htmlToMarkdown = (html: string, baseDir?: string): string => {
         return `\`${content}\``;
       case 'br':
         return '<br>';
+      case 'mark':
+        // 검색 하이라이트 마크는 저장 시 순수 텍스트로 직렬화
+        return content;
       case 'span': {
         // If this span is an image crop container, do NOT wrap in <span> tags; let the <img> inside serialize cleanly
         if (el.hasAttribute('data-crop-rect') || el.classList.contains('mhz-td-crop-wrapper')) {

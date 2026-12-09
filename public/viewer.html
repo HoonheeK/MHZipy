@@ -1131,8 +1131,15 @@
             opacity: 0;
             transition: opacity 0.15s ease;
         }
-        .placed-overlay-item[data-type]:hover .resize-handle {
+        .placed-overlay-item[data-type]:hover .resize-handle,
+        .placed-overlay-item.edit-text-box:hover .resize-handle,
+        .placed-overlay-item.edit-text-box.selected .resize-handle {
             opacity: 1;
+        }
+        .placed-overlay-item.edit-text-box.selected,
+        .placed-overlay-item.edit-text-box:focus-within {
+            outline: 1px dashed rgba(56, 189, 248, 0.85);
+            outline-offset: 2px;
         }
 
         /* Signature Canvas Pad */
@@ -1545,6 +1552,31 @@
                 <option value="8">Line 8px</option>
                 <option value="12">Line 12px</option>
             </select>
+        </div>
+        <div id="edit-text-options" style="display: none; align-items: center; gap: 6px;">
+            <div class="float-tool-group">
+                <button type="button" class="float-tool-btn" id="btn-edit-text-size-dec" title="Decrease Text Size (글자 작게)">A-</button>
+                <select id="edit-text-font-size" class="float-select" title="Text Size (pt)" style="height: 26px; border-color: transparent; background: transparent;">
+                    <option value="8">8 pt</option>
+                    <option value="9">9 pt</option>
+                    <option value="10">10 pt</option>
+                    <option value="11">11 pt</option>
+                    <option value="12">12 pt</option>
+                    <option value="14" selected>14 pt</option>
+                    <option value="16">16 pt</option>
+                    <option value="18">18 pt</option>
+                    <option value="20">20 pt</option>
+                    <option value="24">24 pt</option>
+                    <option value="28">28 pt</option>
+                    <option value="32">32 pt</option>
+                    <option value="36">36 pt</option>
+                    <option value="42">42 pt</option>
+                    <option value="48">48 pt</option>
+                    <option value="60">60 pt</option>
+                    <option value="72">72 pt</option>
+                </select>
+                <button type="button" class="float-tool-btn" id="btn-edit-text-size-inc" title="Increase Text Size (글자 크게)">A+</button>
+            </div>
         </div>
         <div class="float-sep"></div>
         <button type="button" class="float-tool-btn primary" id="btn-edit-save" title="Save changes into PDF file">💾 Save</button>
@@ -6698,6 +6730,8 @@
             window.turnOffEdit = () => {
                 isEditActive = false;
                 toolbarEdit?.classList.remove('active');
+                selectRectBox(null);
+                selectTextBox(null);
             };
 
             let hasSetupEditListeners = false;
@@ -6705,6 +6739,89 @@
             let editRectColor = '#ffffff';
             let editRectBorderWidth = 2;
             let selectedRectBox = null;
+            let editTextSize = 14; // PDF pt 단위 (6 ~ 144)
+            let selectedTextBox = null;
+
+            const _textMeasureCanvas = document.createElement('canvas');
+            const _textMeasureCtx = _textMeasureCanvas.getContext('2d');
+
+            function clampTextSize(sizePt) {
+                const n = Number(sizePt);
+                if (!Number.isFinite(n)) return 14;
+                return Math.max(6, Math.min(144, Math.round(n)));
+            }
+
+            function getDisplayFontSizePx(sizePt) {
+                const scale = (typeof currentScale === 'number' && currentScale > 0) ? currentScale : 1;
+                return Math.max(6, sizePt * scale);
+            }
+
+            function syncTextInputWidth(input) {
+                if (!input) return;
+                const val = input.value || input.placeholder || '';
+                const fontSizePx = parseFloat(input.style.fontSize) || 14;
+                let measured = val.length * fontSizePx * 0.65;
+                if (_textMeasureCtx) {
+                    _textMeasureCtx.font = `${fontSizePx}px sans-serif`;
+                    measured = _textMeasureCtx.measureText(val).width;
+                }
+                const pad = Math.max(12, Math.round(fontSizePx * 0.6));
+                input.style.width = `${Math.max(40, Math.ceil(measured + pad))}px`;
+            }
+
+            function applyTextBoxFontSize(box, sizePt) {
+                if (!box) return;
+                const clamped = clampTextSize(sizePt);
+                box.dataset.fontSize = String(clamped);
+                const input = box.querySelector('input');
+                if (input) {
+                    const displayPx = getDisplayFontSizePx(clamped);
+                    input.style.fontSize = `${displayPx}px`;
+                    syncTextInputWidth(input);
+                }
+            }
+
+            function syncEditModeOptionsUI() {
+                const rectOpts = document.getElementById('edit-rect-options');
+                const textOpts = document.getElementById('edit-text-options');
+                if (rectOpts) rectOpts.style.display = editMode === 'whiteout' ? 'inline-flex' : 'none';
+                if (textOpts) textOpts.style.display = editMode === 'text' ? 'inline-flex' : 'none';
+            }
+
+            function syncEditTextToolbarUI() {
+                const sizeSelect = document.getElementById('edit-text-font-size');
+                if (!sizeSelect) return;
+                const targetVal = String(clampTextSize(editTextSize));
+                let customOpt = sizeSelect.querySelector('option[data-custom="true"]');
+                const hasPreset = Array.from(sizeSelect.options).some(opt => !opt.dataset.custom && opt.value === targetVal);
+                if (hasPreset) {
+                    if (customOpt) customOpt.remove();
+                    sizeSelect.value = targetVal;
+                } else {
+                    if (!customOpt) {
+                        customOpt = document.createElement('option');
+                        customOpt.dataset.custom = 'true';
+                        sizeSelect.appendChild(customOpt);
+                    }
+                    customOpt.value = targetVal;
+                    customOpt.textContent = `${targetVal} pt`;
+                    sizeSelect.value = targetVal;
+                }
+            }
+
+            function selectTextBox(box) {
+                document.querySelectorAll('.edit-text-box.selected').forEach(el => el.classList.remove('selected'));
+                selectedTextBox = box || null;
+                if (selectedTextBox) {
+                    selectRectBox(null);
+                    selectedTextBox.classList.add('selected');
+                    const boxSize = parseFloat(selectedTextBox.dataset.fontSize);
+                    if (Number.isFinite(boxSize)) {
+                        editTextSize = clampTextSize(boxSize);
+                        syncEditTextToolbarUI();
+                    }
+                }
+            }
 
             function hexToPdfRgb(hex) {
                 let c = (hex || '#ffffff').replace('#', '');
@@ -6761,12 +6878,18 @@
             }
 
             window.addEventListener('keydown', (e) => {
-                if ((e.key === 'Delete' || e.key === 'Backspace') && selectedRectBox && document.body.contains(selectedRectBox)) {
+                if (e.key === 'Delete' || e.key === 'Backspace') {
                     const activeTag = document.activeElement?.tagName;
                     if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
-                    selectedRectBox.remove();
-                    selectedRectBox = null;
-                    e.preventDefault();
+                    if (selectedRectBox && document.body.contains(selectedRectBox)) {
+                        selectedRectBox.remove();
+                        selectedRectBox = null;
+                        e.preventDefault();
+                    } else if (selectedTextBox && document.body.contains(selectedTextBox)) {
+                        selectedTextBox.remove();
+                        selectedTextBox = null;
+                        e.preventDefault();
+                    }
                 }
             });
 
@@ -6784,6 +6907,8 @@
                         if (typeof window.turnOffSignPlacement === 'function') window.turnOffSignPlacement();
 
                         toolbarEdit.classList.add('active');
+                        syncEditModeOptionsUI();
+                        syncEditTextToolbarUI();
                         setupPageEditListeners();
                     } else {
                         window.turnOffEdit();
@@ -6796,14 +6921,12 @@
 
                 document.getElementById('btn-edit-whiteout')?.addEventListener('click', () => {
                     editMode = 'whiteout';
+                    syncEditModeOptionsUI();
                     syncEditRectToolbarUI();
-                    document.getElementById('btn-edit-whiteout').classList.add('active');
+                    selectTextBox(null);
                     document.getElementById('btn-edit-text')?.classList.remove('active');
                     document.getElementById('btn-edit-whiteout')?.classList.add('active');
-                    syncEditRectToolbarUI();
                     showToast('Drag on the page to draw a rectangle (Fill or Outline).', '◻️', 2500);
-
-                    // 사각형 스타일 컨트롤 이벤트 바인딩 (최초 1회)
                 });
 
                 document.getElementById('btn-rect-mode-fill')?.addEventListener('click', () => {
@@ -6893,12 +7016,45 @@
 
                 document.getElementById('btn-edit-text')?.addEventListener('click', () => {
                     editMode = 'text';
-                    syncEditRectToolbarUI();
-                    document.getElementById('btn-edit-text').classList.add('active');
+                    syncEditModeOptionsUI();
+                    syncEditTextToolbarUI();
                     document.getElementById('btn-edit-whiteout')?.classList.remove('active');
                     document.getElementById('btn-edit-text')?.classList.add('active');
                     selectRectBox(null);
                     showToast('Click anywhere on the page to insert text.', '🔤', 2500);
+                });
+
+                const applyEditTextSizeChange = (newSizePt, refocusInput = false) => {
+                    editTextSize = clampTextSize(newSizePt);
+                    syncEditTextToolbarUI();
+                    if (selectedTextBox && document.body.contains(selectedTextBox)) {
+                        applyTextBoxFontSize(selectedTextBox, editTextSize);
+                        if (refocusInput) {
+                            selectedTextBox.querySelector('input')?.focus();
+                        }
+                    }
+                };
+
+                const btnTextSizeDec = document.getElementById('btn-edit-text-size-dec');
+                const btnTextSizeInc = document.getElementById('btn-edit-text-size-inc');
+                const selectTextSize = document.getElementById('edit-text-font-size');
+
+                // mousedown preventDefault로 입력 중 포커스 이탈 방지
+                btnTextSizeDec?.addEventListener('mousedown', (e) => e.preventDefault());
+                btnTextSizeInc?.addEventListener('mousedown', (e) => e.preventDefault());
+
+                btnTextSizeDec?.addEventListener('click', () => {
+                    const step = editTextSize <= 14 ? 1 : (editTextSize <= 36 ? 2 : 4);
+                    applyEditTextSizeChange(editTextSize - step);
+                });
+
+                btnTextSizeInc?.addEventListener('click', () => {
+                    const step = editTextSize < 14 ? 1 : (editTextSize < 36 ? 2 : 4);
+                    applyEditTextSizeChange(editTextSize + step);
+                });
+
+                selectTextSize?.addEventListener('change', (e) => {
+                    applyEditTextSizeChange(parseInt(e.target.value, 10) || 14, true);
                 });
 
                 const editImgInput = document.getElementById('edit-img-file-input');
@@ -6983,7 +7139,7 @@
                             const pageNum = parseInt(tb.dataset.pageNum) || 1;
                             const page = pages[pageNum - 1];
                             const pageEl = document.getElementById(`page-${pageNum}`);
-                            if (!page || !pageEl) return;
+                            if (!page || !pageEl) continue;
                             const pRect = pageEl.getBoundingClientRect();
                             const bRect = tb.getBoundingClientRect();
                             const { width: pW, height: pH } = page.getSize();
@@ -6991,13 +7147,14 @@
                             const textVal = tb.querySelector('input')?.value || '';
                             if (!textVal.trim()) continue;
 
+                            const fontSizePt = clampTextSize(parseFloat(tb.dataset.fontSize) || 14);
                             const rx = (bRect.left - pRect.left) / pRect.width;
                             const ry = (bRect.top - pRect.top) / pRect.height;
 
                             page.drawText(textVal, {
                                 x: rx * pW,
-                                y: pH - (ry * pH) - 14,
-                                size: 14,
+                                y: pH - (ry * pH) - fontSizePt * 0.85,
+                                size: fontSizePt,
                                 color: PDFLib.rgb(0, 0, 0)
                             });
                         }
@@ -7221,15 +7378,19 @@
             }
 
             function createEditableTextBox(pageWrapper, x, y) {
+                const initSizePt = clampTextSize(editTextSize);
+                const initDisplayPx = getDisplayFontSizePx(initSizePt);
+
                 const box = document.createElement('div');
                 box.className = 'placed-overlay-item edit-text-box';
                 box.style.left = `${x}px`;
-                box.style.top = `${y - 10}px`;
+                box.style.top = `${Math.max(0, y - initDisplayPx * 0.5)}px`;
                 box.style.background = 'transparent';
                 box.style.border = 'none';
                 box.style.padding = '0';
                 box.style.zIndex = '52';
                 box.dataset.pageNum = pageWrapper.id.replace('page-', '');
+                box.dataset.fontSize = String(initSizePt);
 
                 const input = document.createElement('input');
                 input.type = 'text';
@@ -7237,7 +7398,7 @@
                 input.style.border = 'none';
                 input.style.background = 'transparent';
                 input.style.outline = 'none';
-                input.style.fontSize = '14px';
+                input.style.fontSize = `${initDisplayPx}px`;
                 input.style.lineHeight = '1';
                 input.style.color = '#000';
                 input.style.fontFamily = 'sans-serif';
@@ -7245,12 +7406,12 @@
                 input.style.margin = '0';
                 input.style.minWidth = '40px';
 
-                const syncInputWidth = () => {
-                    const val = input.value || input.placeholder || '';
-                    input.style.width = `${Math.max(40, val.length * 9 + 12)}px`;
-                };
-                input.addEventListener('input', syncInputWidth);
-                syncInputWidth();
+                input.addEventListener('input', () => syncTextInputWidth(input));
+                syncTextInputWidth(input);
+
+                input.addEventListener('focus', () => {
+                    selectTextBox(box);
+                });
 
                 input.addEventListener('keydown', (e) => {
                     if (e.key === 'Enter' || e.key === 'Escape') {
@@ -7258,12 +7419,35 @@
                     }
                 });
 
-                input.addEventListener('blur', () => {
+                input.addEventListener('blur', (e) => {
+                    // 툴바의 텍스트 크기 컨트롤 클릭 시에는 빈 텍스트 박스를 삭제하지 않음
+                    if (e.relatedTarget && e.relatedTarget.closest('#toolbar-edit')) {
+                        return;
+                    }
                     if (!input.value.trim()) {
+                        if (selectedTextBox === box) selectedTextBox = null;
                         box.remove();
                     } else {
-                        syncInputWidth();
+                        syncTextInputWidth(input);
                     }
+                });
+
+                // 우하단 리사이즈 핸들 (드래그로 글자 크기 조절)
+                const resizeHandle = document.createElement('div');
+                resizeHandle.className = 'resize-handle';
+                resizeHandle.title = 'Drag to resize text size (드래그하여 글자 크기 조절)';
+
+                let isResizingText = false;
+                let rStartX = 0, rStartY = 0, startFontSizePt = initSizePt;
+                resizeHandle.addEventListener('mousedown', (e) => {
+                    if (e.button !== 0 || isPanMode || isPanning) return;
+                    selectTextBox(box);
+                    isResizingText = true;
+                    rStartX = e.clientX;
+                    rStartY = e.clientY;
+                    startFontSizePt = clampTextSize(parseFloat(box.dataset.fontSize) || 14);
+                    e.stopPropagation();
+                    e.preventDefault();
                 });
 
                 // 드래그로 텍스트 위치 미세 조정 가능
@@ -7271,6 +7455,12 @@
                 let tStartX = 0, tStartY = 0, boxInitX = 0, boxInitY = 0;
                 box.addEventListener('mousedown', (e) => {
                     if (e.button !== 0 || isPanMode || isPanning) return;
+                    if (e.target === resizeHandle) return;
+                    editMode = 'text';
+                    syncEditModeOptionsUI();
+                    document.getElementById('btn-edit-whiteout')?.classList.remove('active');
+                    document.getElementById('btn-edit-text')?.classList.add('active');
+                    selectTextBox(box);
                     isDraggingText = true;
                     tStartX = e.clientX;
                     tStartY = e.clientY;
@@ -7280,6 +7470,17 @@
                 });
 
                 window.addEventListener('mousemove', (e) => {
+                    if (isResizingText) {
+                        const dx = e.clientX - rStartX;
+                        const dy = e.clientY - rStartY;
+                        const scale = (typeof currentScale === 'number' && currentScale > 0) ? currentScale : 1;
+                        const deltaPt = (dy * 0.8 + dx * 0.25) / scale;
+                        const nextPt = clampTextSize(startFontSizePt + deltaPt);
+                        editTextSize = nextPt;
+                        applyTextBoxFontSize(box, nextPt);
+                        syncEditTextToolbarUI();
+                        return;
+                    }
                     if (!isDraggingText) return;
                     const dx = e.clientX - tStartX;
                     const dy = e.clientY - tStartY;
@@ -7291,10 +7492,13 @@
 
                 window.addEventListener('mouseup', () => {
                     isDraggingText = false;
+                    isResizingText = false;
                 });
 
                 box.appendChild(input);
+                box.appendChild(resizeHandle);
                 pageWrapper.appendChild(box);
+                selectTextBox(box);
                 setTimeout(() => input.focus(), 40);
             }
 

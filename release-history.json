@@ -1,6 +1,21 @@
 [
   {
     "version": "1.0.6",
+    "date": "2026-12-09",
+    "notes": {
+      "ko": [
+        "MHZipy Version 1.0.6 Released!"
+      ],
+      "en": [
+        "MHZipy Version 1.0.6 Released!"
+      ],
+      "ja": [
+        "MHZipy バージョン 1.0.6 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "1.0.6",
     "date": "2026-12-05",
     "notes": {
       "ko": [

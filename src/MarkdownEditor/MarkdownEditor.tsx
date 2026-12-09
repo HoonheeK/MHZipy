@@ -62,6 +62,50 @@ import {
   parseTextToBlocksWithRules,
 } from './textToMdScanner';
 import { TextToMdIngestionModal } from './TextToMdIngestionModal';
+import LinkDialog from './LinkDialog';
+import LinkMenu from './LinkMenu';
+import { navigateToLink, slugifyHeading } from './linkUtils';
+
+const parseEscapeSequences = (str: string): string => {
+  return str.replace(/\\([nt\\])/g, (_m, ch) => {
+    if (ch === 'n') return '\n';
+    if (ch === 't') return '\t';
+    if (ch === '\\') return '\\';
+    return ch;
+  });
+};
+
+const escapeHtmlForReplace = (str: string): string => {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br>');
+};
+
+const highlightPreviewHtml = (
+  html: string,
+  query: string,
+  caseSensitive: boolean,
+  activeMatchIndex: number
+): string => {
+  if (!query || !html) return html;
+  try {
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(${escaped})(?![^<]*>)`, caseSensitive ? 'g' : 'gi');
+    let idx = 0;
+    return html.replace(regex, (match) => {
+      const isCurrent = idx === activeMatchIndex;
+      idx++;
+      const cls = isCurrent
+        ? 'mhz-md-search-highlight mhz-md-search-highlight-active'
+        : 'mhz-md-search-highlight';
+      return `<mark class="${cls}">${match}</mark>`;
+    });
+  } catch {
+    return html;
+  }
+};
 
 interface MarkdownEditorProps {
   initialFilePath?: string;
@@ -99,6 +143,13 @@ const renderMarkdown = (text: string, baseDir?: string): string => {
       return renderImageHtml(src, alt, title, baseDir);
     });
   }
+  // Heading tags에 slug ID를 주입하여 #anchor 링크 점프를 지원
+  html = html.replace(/<(h[1-6])(\s[^>]*)?>([\s\S]*?)<\/\1>/gi, (full, tag: string, attrs: string | undefined, inner: string) => {
+    if (attrs && /\bid\s*=/i.test(attrs)) return full;
+    const slug = slugifyHeading(inner);
+    if (!slug) return full;
+    return `<${tag}${attrs || ''} id="${slug}">${inner}</${tag}>`;
+  });
   return html;
 };
 
@@ -257,6 +308,37 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
   const [blocks, setBlocks] = useState<Block[]>(() => parseMarkdownToBlocks(''));
   const blocksRef = useRef<Block[]>(blocks);
   blocksRef.current = blocks;
+
+  // Search & Replace states (Inspired by MarhNote MarkdownComp / MDToolbar)
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [showReplaceRow, setShowReplaceRow] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const showSearchBarRef = useRef(showSearchBar);
+  showSearchBarRef.current = showSearchBar;
+
+  // Link Dialog & Preview LinkMenu states (Inspired by MarhNote AnchorLinkDialog / LinkMenu)
+  const [linkDialogState, setLinkDialogState] = useState<{
+    isOpen: boolean;
+    initialText: string;
+    initialUrl: string;
+    customInsert?: (url: string, text?: string) => void;
+  }>({ isOpen: false, initialText: '', initialUrl: '' });
+  const linkDialogOpenRef = useRef(false);
+  linkDialogOpenRef.current = linkDialogState.isOpen;
+  const wysiwygOpenLinkActionRef = useRef<(() => void) | null>(null);
+  const triggerInsertLinkRef = useRef<() => void>(() => {});
+  const savedTextareaSelRef = useRef<{ start: number; end: number } | null>(null);
+  const [previewLinkMenu, setPreviewLinkMenu] = useState<{
+    href: string;
+    linkText: string;
+    anchorEl: HTMLElement;
+    pos: { top: number; left: number; bottom?: number; right?: number };
+  } | null>(null);
 
   // Undo / Redo history
   const [history, setHistory] = useState<HistoryItem[]>([]);
@@ -1323,6 +1405,48 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
         handleRedo();
         return;
       }
+      // 3.5 Ctrl+F (Find) & Ctrl+H (Find & Replace)
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        e.stopPropagation();
+        const selText = window.getSelection()?.toString()?.trim() || '';
+        const ta = textareaRef.current;
+        const taSel =
+          ta && document.activeElement === ta && ta.selectionEnd > ta.selectionStart
+            ? ta.value.slice(ta.selectionStart, ta.selectionEnd).trim()
+            : '';
+        const picked = (taSel || selText).split('\n')[0];
+        if (picked && picked.length <= 120) {
+          setSearchQuery(picked);
+          setCurrentMatchIndex(0);
+        }
+        setShowSearchBar(true);
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }, 20);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowSearchBar(true);
+        setShowReplaceRow(true);
+        window.setTimeout(() => {
+          replaceInputRef.current?.focus();
+          replaceInputRef.current?.select();
+        }, 20);
+        return;
+      }
+      // 3.6 Ctrl+K (Insert Link Dialog)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        if (!isTextFile || viewMode === 'wysiwyg') {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerInsertLinkRef.current();
+          return;
+        }
+      }
       // 4. Alt+F or F11 (Toggle Fullscreen / Reading Mode)
       if ((e.altKey && (e.key === 'f' || e.key === 'F')) || e.key === 'F11') {
         e.preventDefault();
@@ -1337,8 +1461,18 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
         setShowToc((prev) => !prev);
         return;
       }
-      // 5. ESC (Exit Zen Fullscreen, Close TOC, or Close active modals)
+      // 5. ESC (Close LinkDialog / SearchBar / TOC / Modals / Exit Zen Fullscreen)
       if (e.key === 'Escape') {
+        if (linkDialogOpenRef.current) {
+          e.preventDefault();
+          setLinkDialogState((prev) => ({ ...prev, isOpen: false }));
+          return;
+        }
+        if (showSearchBarRef.current) {
+          e.preventDefault();
+          setShowSearchBar(false);
+          return;
+        }
         if (showTocRef.current) {
           e.preventDefault();
           setShowToc(false);
@@ -1450,7 +1584,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
 
     window.addEventListener('keydown', handleGlobalKeyDown, true);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown, true);
-  }, [handleSave, handleUndo, handleRedo, toggleFullscreen, exitFullscreen, scrollPage, triggerZoomChange, viewMode]);
+  }, [handleSave, handleUndo, handleRedo, toggleFullscreen, exitFullscreen, scrollPage, triggerZoomChange, viewMode, isTextFile]);
 
   // Ctrl + Mouse Wheel Zoom Handler
   useEffect(() => {
@@ -1494,7 +1628,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        insertText('[', '](https://)', 'link text');
+        triggerInsertLinkRef.current();
         return;
       }
     }
@@ -1638,6 +1772,270 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
       return `<p style="color: #ef4444;">Rendering Error: ${String(e)}</p>`;
     }
   }, [content, viewMode, filePath]);
+
+  // --- Search & Replace Match Computation ---
+  const activeSearchQuery = showSearchBar ? searchQuery : '';
+
+  const { totalSearchMatches, sourceMatches } = useMemo(() => {
+    if (!activeSearchQuery) {
+      return { totalSearchMatches: 0, sourceMatches: [] as { start: number; end: number }[] };
+    }
+    const escaped = activeSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const flags = searchCaseSensitive ? 'g' : 'gi';
+
+    if (viewMode === 'wysiwyg') {
+      const regex = new RegExp(`(${escaped})(?![^<]*>)`, flags);
+      let count = 0;
+      for (const b of blocks) {
+        if (b.type === 'divider' || b.isRaw || !b.html) continue;
+        regex.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = regex.exec(b.html)) !== null) {
+          count++;
+          if (m[0].length === 0) regex.lastIndex++;
+        }
+      }
+      return { totalSearchMatches: count, sourceMatches: [] as { start: number; end: number }[] };
+    }
+
+    if (viewMode === 'preview') {
+      const regex = new RegExp(`(${escaped})(?![^<]*>)`, flags);
+      let count = 0;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(renderedFullHtml)) !== null) {
+        count++;
+        if (m[0].length === 0) regex.lastIndex++;
+      }
+      return { totalSearchMatches: count, sourceMatches: [] as { start: number; end: number }[] };
+    }
+
+    // edit / split mode: match directly against raw `content`
+    const regex = new RegExp(escaped, flags);
+    const list: { start: number; end: number }[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(content)) !== null) {
+      list.push({ start: m.index, end: m.index + m[0].length });
+      if (m[0].length === 0) regex.lastIndex++;
+    }
+    return { totalSearchMatches: list.length, sourceMatches: list };
+  }, [activeSearchQuery, searchCaseSensitive, viewMode, blocks, content, renderedFullHtml]);
+
+  const safeMatchIndex =
+    totalSearchMatches > 0 ? ((currentMatchIndex % totalSearchMatches) + totalSearchMatches) % totalSearchMatches : 0;
+
+  const previewDisplayHtml = useMemo(() => {
+    if (!renderedFullHtml) return '';
+    if (!activeSearchQuery) return renderedFullHtml;
+    return highlightPreviewHtml(renderedFullHtml, activeSearchQuery, searchCaseSensitive, safeMatchIndex);
+  }, [renderedFullHtml, activeSearchQuery, searchCaseSensitive, safeMatchIndex]);
+
+  // Keep textarea selection / preview active highlight scrolled into view on match navigation
+  const scrollToSourceMatch = useCallback((matchIdx: number, shouldFocusTextarea = false) => {
+    if (viewMode !== 'edit' && viewMode !== 'split') return;
+    const match = sourceMatches[matchIdx];
+    const ta = textareaRef.current;
+    if (!match || !ta) return;
+
+    if (shouldFocusTextarea) {
+      ta.focus();
+    }
+    ta.setSelectionRange(match.start, match.end);
+    const linesBefore = content.slice(0, match.start).split('\n').length - 1;
+    const lineHeight = fontSize * 1.6;
+    const targetTop = Math.max(0, linesBefore * lineHeight - ta.clientHeight / 2);
+    ta.scrollTop = targetTop;
+    if (lineNumbersRef.current) {
+      lineNumbersRef.current.scrollTop = targetTop;
+    }
+  }, [viewMode, sourceMatches, content, fontSize]);
+
+  useEffect(() => {
+    if (!activeSearchQuery || totalSearchMatches === 0) return;
+    if (viewMode === 'edit' || viewMode === 'split') {
+      scrollToSourceMatch(safeMatchIndex, false);
+    }
+    if (viewMode === 'preview' || viewMode === 'split') {
+      const timer = window.setTimeout(() => {
+        const activeMark = previewRef.current?.querySelector('.mhz-md-search-highlight-active') as HTMLElement | null;
+        if (activeMark) {
+          activeMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 20);
+      return () => window.clearTimeout(timer);
+    }
+  }, [activeSearchQuery, safeMatchIndex, totalSearchMatches, viewMode, scrollToSourceMatch]);
+
+  const handleSearchNext = useCallback(() => {
+    if (totalSearchMatches === 0) return;
+    setCurrentMatchIndex((prev) => (prev + 1) % totalSearchMatches);
+  }, [totalSearchMatches]);
+
+  const handleSearchPrev = useCallback(() => {
+    if (totalSearchMatches === 0) return;
+    setCurrentMatchIndex((prev) => (prev - 1 + totalSearchMatches) % totalSearchMatches);
+  }, [totalSearchMatches]);
+
+  const handleReplaceCurrent = useCallback(() => {
+    if (!activeSearchQuery || totalSearchMatches === 0) return;
+    const parsedReplace = parseEscapeSequences(replaceText);
+
+    if (viewMode === 'wysiwyg') {
+      const escaped = activeSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(${escaped})(?![^<]*>)`, searchCaseSensitive ? 'g' : 'gi');
+      const htmlSafeReplace = escapeHtmlForReplace(parsedReplace);
+      let idxCounter = 0;
+      let replaced = false;
+
+      const nextBlocks = blocksRef.current.map((b) => {
+        if (replaced || b.type === 'divider' || b.isRaw || !b.html) return b;
+        regex.lastIndex = 0;
+        const newHtml = b.html.replace(regex, (match) => {
+          const isTarget = idxCounter === safeMatchIndex;
+          idxCounter++;
+          if (isTarget) {
+            replaced = true;
+            return htmlSafeReplace;
+          }
+          return match;
+        });
+        return replaced ? { ...b, html: newHtml } : b;
+      });
+
+      if (replaced) {
+        handleUpdateBlocks(nextBlocks);
+      }
+      return;
+    }
+
+    if (viewMode === 'edit' || viewMode === 'split') {
+      const match = sourceMatches[safeMatchIndex];
+      if (!match) return;
+      const newContent = content.slice(0, match.start) + parsedReplace + content.slice(match.end);
+      updateContentWithHistory(newContent);
+    }
+  }, [
+    activeSearchQuery,
+    totalSearchMatches,
+    replaceText,
+    viewMode,
+    searchCaseSensitive,
+    safeMatchIndex,
+    handleUpdateBlocks,
+    sourceMatches,
+    content,
+    updateContentWithHistory,
+  ]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (!activeSearchQuery || totalSearchMatches === 0) return;
+    const parsedReplace = parseEscapeSequences(replaceText);
+    const escaped = activeSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const flags = searchCaseSensitive ? 'g' : 'gi';
+
+    if (viewMode === 'wysiwyg') {
+      const regex = new RegExp(`(${escaped})(?![^<]*>)`, flags);
+      const htmlSafeReplace = escapeHtmlForReplace(parsedReplace);
+      let count = 0;
+      const nextBlocks = blocksRef.current.map((b) => {
+        if (b.type === 'divider' || b.isRaw || !b.html) return b;
+        let blockChanged = false;
+        const newHtml = b.html.replace(regex, () => {
+          blockChanged = true;
+          count++;
+          return htmlSafeReplace;
+        });
+        return blockChanged ? { ...b, html: newHtml } : b;
+      });
+      if (count > 0) {
+        handleUpdateBlocks(nextBlocks);
+        setSaveNotification(`Replaced ${count} occurrence(s)`);
+        window.setTimeout(() => setSaveNotification(null), 2000);
+      }
+      return;
+    }
+
+    if (viewMode === 'edit' || viewMode === 'split') {
+      const regex = new RegExp(escaped, flags);
+      const newContent = content.replace(regex, () => parsedReplace);
+      if (newContent !== content) {
+        updateContentWithHistory(newContent);
+        setSaveNotification(`Replaced ${totalSearchMatches} occurrence(s)`);
+        window.setTimeout(() => setSaveNotification(null), 2000);
+      }
+    }
+  }, [
+    activeSearchQuery,
+    totalSearchMatches,
+    replaceText,
+    searchCaseSensitive,
+    viewMode,
+    handleUpdateBlocks,
+    content,
+    updateContentWithHistory,
+  ]);
+
+  // --- Link Insertion (Toolbar, Ctrl+K, WYSIWYG, Source) ---
+  const handleOpenLinkDialogFromWysiwyg = useCallback(
+    (initialText: string, onInsert: (url: string, text?: string) => void) => {
+      setLinkDialogState({
+        isOpen: true,
+        initialText,
+        initialUrl: '',
+        customInsert: onInsert,
+      });
+    },
+    []
+  );
+
+  const registerWysiwygInsertLink = useCallback((fn: (() => void) | null) => {
+    wysiwygOpenLinkActionRef.current = fn;
+  }, []);
+
+  const handleTriggerInsertLink = useCallback(() => {
+    if (viewMode === 'wysiwyg' && wysiwygOpenLinkActionRef.current) {
+      wysiwygOpenLinkActionRef.current();
+      return;
+    }
+    const ta = textareaRef.current;
+    let initialText = '';
+    if (ta) {
+      savedTextareaSelRef.current = { start: ta.selectionStart, end: ta.selectionEnd };
+      initialText = content.slice(ta.selectionStart, ta.selectionEnd);
+    } else {
+      savedTextareaSelRef.current = null;
+    }
+    setLinkDialogState({
+      isOpen: true,
+      initialText,
+      initialUrl: '',
+      customInsert: undefined,
+    });
+  }, [viewMode, content]);
+  triggerInsertLinkRef.current = handleTriggerInsertLink;
+
+  const handleLinkDialogInsert = useCallback((url: string, customText?: string) => {
+    if (linkDialogState.customInsert) {
+      linkDialogState.customInsert(url, customText);
+      return;
+    }
+    const label = (customText && customText.trim()) || linkDialogState.initialText.trim() || url;
+    const mdLink = `[${label}](${url})`;
+    const ta = textareaRef.current;
+    const saved = savedTextareaSelRef.current;
+    if (ta && saved) {
+      const before = content.slice(0, saved.start);
+      const after = content.slice(saved.end);
+      const next = before + mdLink + after;
+      updateContentWithHistory(next);
+      window.setTimeout(() => {
+        ta.focus();
+        const pos = saved.start + mdLink.length;
+        ta.setSelectionRange(pos, pos);
+      }, 15);
+    } else {
+      updateContentWithHistory(content + mdLink);
+    }
+  }, [linkDialogState, content, updateContentWithHistory]);
 
   // Line count for gutter (only needed in Split / Edit modes)
   const lineNumbersArray = useMemo(() => {
@@ -2071,8 +2469,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
                 <CheckSquare size={14} />
               </button>
               <button
+                type="button"
                 className="mhz-md-tool-btn"
-                onClick={() => insertText('[', '](https://)', 'link text')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleTriggerInsertLink}
                 title="Insert Link (Ctrl+K)"
               >
                 <LinkIcon size={14} />
@@ -2099,6 +2499,25 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
 
         {/* Editor Settings Group */}
         <div className="mhz-md-toolbar-group">
+          <button
+            type="button"
+            className={`mhz-md-tool-btn ${showSearchBar ? 'active' : ''}`}
+            onClick={() => {
+              setShowSearchBar((prev) => {
+                const next = !prev;
+                if (next) {
+                  window.setTimeout(() => {
+                    searchInputRef.current?.focus();
+                    searchInputRef.current?.select();
+                  }, 20);
+                }
+                return next;
+              });
+            }}
+            title="Find & Replace (Ctrl+F / Ctrl+H)"
+          >
+            <Search size={14} />
+          </button>
           <button
             type="button"
             className="mhz-md-tool-btn"
@@ -2128,6 +2547,167 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
           </button>
         </div>
       </div>
+
+      {/* 2.5 Floating Search & Replace Bar (Ctrl+F / Ctrl+H) */}
+      {showSearchBar && (
+        <div className="mhz-md-search-bar" onClick={(e) => e.stopPropagation()}>
+          <div className="mhz-md-search-row">
+            <button
+              type="button"
+              className="mhz-md-search-icon-btn"
+              onClick={() => setShowReplaceRow((prev) => !prev)}
+              title={showReplaceRow ? 'Hide Replace' : 'Show Replace (Ctrl+H)'}
+            >
+              {showReplaceRow ? <ChevronDown size={13} /> : <ChevronUp size={13} style={{ transform: 'rotate(90deg)' }} />}
+            </button>
+            <div className="mhz-md-search-input-wrap">
+              <Search size={12} className="mhz-md-search-lead-icon" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="mhz-md-search-input"
+                placeholder="Find..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentMatchIndex(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (e.shiftKey) handleSearchPrev();
+                    else handleSearchNext();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setShowSearchBar(false);
+                  }
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="mhz-md-search-clear-btn"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setCurrentMatchIndex(0);
+                    searchInputRef.current?.focus();
+                  }}
+                  tabIndex={-1}
+                  title="Clear"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
+            <span className="mhz-md-search-count">
+              {totalSearchMatches > 0 ? `${safeMatchIndex + 1}/${totalSearchMatches}` : '0/0'}
+            </span>
+            <button
+              type="button"
+              className={`mhz-md-search-icon-btn ${searchCaseSensitive ? 'active' : ''}`}
+              onClick={() => {
+                setSearchCaseSensitive((prev) => !prev);
+                setCurrentMatchIndex(0);
+              }}
+              title="Match Case"
+              style={{ fontWeight: 700, fontSize: '11px', minWidth: '24px' }}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              className="mhz-md-search-icon-btn"
+              onClick={handleSearchPrev}
+              disabled={totalSearchMatches === 0}
+              title="Previous Match (Shift+Enter)"
+            >
+              <ChevronUp size={14} />
+            </button>
+            <button
+              type="button"
+              className="mhz-md-search-icon-btn"
+              onClick={handleSearchNext}
+              disabled={totalSearchMatches === 0}
+              title="Next Match (Enter)"
+            >
+              <ChevronDown size={14} />
+            </button>
+            <button
+              type="button"
+              className="mhz-md-search-icon-btn"
+              onClick={() => setShowSearchBar(false)}
+              title="Close (Esc)"
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          {showReplaceRow && viewMode !== 'preview' && (
+            <div className="mhz-md-search-row replace-row">
+              <div style={{ width: '24px', flexShrink: 0 }} />
+              <div className="mhz-md-search-input-wrap">
+                <input
+                  ref={replaceInputRef}
+                  type="text"
+                  className="mhz-md-search-input no-lead-icon"
+                  placeholder="Replace... (\n newline, \t tab)"
+                  value={replaceText}
+                  onChange={(e) => setReplaceText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (e.shiftKey || e.ctrlKey) {
+                        const target = e.currentTarget;
+                        const start = target.selectionStart ?? replaceText.length;
+                        const end = target.selectionEnd ?? replaceText.length;
+                        const updated = replaceText.slice(0, start) + '\\n' + replaceText.slice(end);
+                        setReplaceText(updated);
+                        window.setTimeout(() => {
+                          target.selectionStart = target.selectionEnd = start + 2;
+                        }, 0);
+                      } else {
+                        handleReplaceCurrent();
+                      }
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setShowSearchBar(false);
+                    }
+                  }}
+                />
+                {replaceText && (
+                  <button
+                    type="button"
+                    className="mhz-md-search-clear-btn"
+                    onClick={() => setReplaceText('')}
+                    tabIndex={-1}
+                    title="Clear"
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="mhz-md-search-action-btn"
+                onClick={handleReplaceCurrent}
+                disabled={totalSearchMatches === 0}
+                title="Replace current match (Enter)"
+              >
+                Replace
+              </button>
+              <button
+                type="button"
+                className="mhz-md-search-action-btn"
+                onClick={handleReplaceAll}
+                disabled={totalSearchMatches === 0}
+                title="Replace all matches"
+              >
+                All
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3. Main Body */}
       <div
@@ -2175,6 +2755,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
                   onUpdateBlocks={handleUpdateBlocks}
                   fontSize={fontSize}
                   baseDir={filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : ''}
+                  searchQuery={activeSearchQuery}
+                  searchCaseSensitive={searchCaseSensitive}
+                  activeMatchIndex={totalSearchMatches > 0 ? safeMatchIndex : undefined}
+                  onOpenLinkDialog={handleOpenLinkDialogFromWysiwyg}
+                  registerInsertLinkAction={registerWysiwygInsertLink}
                 />
               </div>
             )}
@@ -2244,7 +2829,28 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
                   ref={previewRef}
                   className="mhz-md-preview-content"
                   style={{ fontSize: `${fontSize}px` }}
-                  dangerouslySetInnerHTML={{ __html: renderedFullHtml || '<p style="color: #64748b; font-style: italic;">No content to preview.</p>' }}
+                  onClick={(e) => {
+                    const target = e.target as HTMLElement;
+                    const linkEl = target.closest('a') as HTMLAnchorElement | null;
+                    if (!linkEl) return;
+                    const rawHref = linkEl.getAttribute('href') || linkEl.href;
+                    if (!rawHref) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
+                    if (e.ctrlKey || e.metaKey) {
+                      void navigateToLink(rawHref, currentDir, blocksRef.current);
+                      return;
+                    }
+                    const rect = linkEl.getBoundingClientRect();
+                    setPreviewLinkMenu({
+                      href: rawHref,
+                      linkText: linkEl.textContent || '',
+                      anchorEl: linkEl,
+                      pos: { top: rect.bottom, left: rect.left, bottom: rect.top, right: rect.right },
+                    });
+                  }}
+                  dangerouslySetInnerHTML={{ __html: previewDisplayHtml || '<p style="color: #64748b; font-style: italic;">No content to preview.</p>' }}
                 />
               </div>
             )}
@@ -2720,6 +3326,34 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
             <span>Shortcut: <strong>Alt+T</strong></span>
           </div>
         </div>
+      )}
+
+      {/* Insert Link Dialog (Ctrl+K / Toolbar / WYSIWYG) */}
+      <LinkDialog
+        isOpen={linkDialogState.isOpen}
+        onClose={() => setLinkDialogState((prev) => ({ ...prev, isOpen: false }))}
+        onInsert={handleLinkDialogInsert}
+        initialText={linkDialogState.initialText}
+        initialUrl={linkDialogState.initialUrl}
+        blocks={blocks}
+        markdownContent={content}
+        viewMode={viewMode}
+        baseDir={filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : ''}
+      />
+
+      {/* Preview Pane Link Popover Menu */}
+      {previewLinkMenu && (
+        <LinkMenu
+          href={previewLinkMenu.href}
+          linkText={previewLinkMenu.linkText}
+          anchorEl={previewLinkMenu.anchorEl}
+          pos={previewLinkMenu.pos}
+          onClose={() => setPreviewLinkMenu(null)}
+          onOpen={(url) => {
+            const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
+            void navigateToLink(url, currentDir, blocksRef.current);
+          }}
+        />
       )}
     </div>
   );

@@ -35,7 +35,8 @@ import {
   Type,
   Crop,
   FolderOpen,
-  RotateCcw
+  RotateCcw,
+  Link as LinkIcon
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { writeFile, readFile } from '@tauri-apps/plugin-fs';
@@ -50,6 +51,38 @@ import {
   renderImageHtml,
   parseImageHash
 } from './markdownBlockUtils';
+import LinkMenu from './LinkMenu';
+import { navigateToLink, slugifyHeading } from './linkUtils';
+
+const stripSearchHighlightMarks = (html: string): string => {
+  if (!html || !html.includes('mhz-md-search-highlight')) return html;
+  return html.replace(/<mark[^>]*class=["'][^"']*mhz-md-search-highlight[^"']*["'][^>]*>([\s\S]*?)<\/mark>/gi, '$1');
+};
+
+const highlightHtmlForSearch = (
+  html: string,
+  query: string,
+  caseSensitive: boolean,
+  activeMatchIndex: number | undefined,
+  counter: { count: number }
+): string => {
+  if (!query || !html) return html;
+  try {
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const flags = caseSensitive ? 'g' : 'gi';
+    const regex = new RegExp(`(${escaped})(?![^<]*>)`, flags);
+    return html.replace(regex, (match) => {
+      const isCurrent = activeMatchIndex !== undefined && counter.count === activeMatchIndex;
+      counter.count++;
+      const cls = isCurrent
+        ? 'mhz-md-search-highlight mhz-md-search-highlight-active'
+        : 'mhz-md-search-highlight';
+      return `<mark class="${cls}">${match}</mark>`;
+    });
+  } catch {
+    return html;
+  }
+};
 
 // --- List Marker Component (from TreeDiadev's EditableCell) ---
 export const ListMarker: React.FC<{
@@ -1239,6 +1272,11 @@ export interface TreeEditableCellProps {
   onUpdateBlocks: (newBlocks: Block[]) => void;
   fontSize: number;
   baseDir?: string;
+  searchQuery?: string;
+  searchCaseSensitive?: boolean;
+  activeMatchIndex?: number;
+  onOpenLinkDialog?: (initialText: string, onInsert: (url: string, text?: string) => void) => void;
+  registerInsertLinkAction?: (fn: (() => void) | null) => void;
 }
 
 /**
@@ -1251,7 +1289,12 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
   blocks,
   onUpdateBlocks,
   fontSize,
-  baseDir
+  baseDir,
+  searchQuery = '',
+  searchCaseSensitive = false,
+  activeMatchIndex,
+  onOpenLinkDialog,
+  registerInsertLinkAction
 }) => {
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set());
@@ -1290,6 +1333,13 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
   const [colorNav, setColorNav] = useState<{ col: 'text' | 'bg'; row: number }>({ col: 'text', row: 0 });
   const [contextMenuState, setContextMenuState] = useState<{ x: number; y: number; blockId: string } | null>(null);
   const [tableMenuState, setTableMenuState] = useState<TableMenuState | null>(null);
+  const [linkMenuState, setLinkMenuState] = useState<{
+    href: string;
+    linkText: string;
+    anchorEl: HTMLElement;
+    blockId: string;
+    pos: { top: number; left: number; bottom?: number; right?: number };
+  } | null>(null);
   const savedSelectionRef = useRef<{ range: Range; blockId: string } | null>(null);
   const isShiftSelectingRef = useRef<boolean>(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -1313,6 +1363,152 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
 
   const blocksRef = useRef<Block[]>(blocks);
   blocksRef.current = blocks;
+
+  // Search highlight HTML map for WYSIWYG blocks (never mutates underlying block.html)
+  const { highlightedHtmlMap, activeMatchBlockId } = React.useMemo(() => {
+    const map = new Map<string, string>();
+    let activeBlock: string | null = null;
+    if (!searchQuery) return { highlightedHtmlMap: map, activeMatchBlockId: activeBlock };
+
+    const counter = { count: 0 };
+    for (const b of blocks) {
+      if (b.type === 'divider' || b.isRaw) continue;
+      const beforeCount = counter.count;
+      const highlighted = highlightHtmlForSearch(
+        b.html || '',
+        searchQuery,
+        searchCaseSensitive,
+        activeMatchIndex,
+        counter
+      );
+      if (counter.count > beforeCount) {
+        map.set(b.id, highlighted);
+        if (
+          activeMatchIndex !== undefined &&
+          activeMatchIndex >= beforeCount &&
+          activeMatchIndex < counter.count
+        ) {
+          activeBlock = b.id;
+        }
+      }
+    }
+    return { highlightedHtmlMap: map, activeMatchBlockId: activeBlock };
+  }, [blocks, searchQuery, searchCaseSensitive, activeMatchIndex]);
+
+  // Auto-unfold headings hiding the active search match & smoothly scroll active highlight into view (effect placed below hiddenBlockIds)
+
+  // Link insertion helper (supports saved selection range, current selection, or focused block)
+  const openLinkInsertForBlock = useCallback((explicitBlockId?: string) => {
+    if (!onOpenLinkDialog) return;
+
+    const sel = window.getSelection();
+    let targetBlockId = explicitBlockId || focusedBlockId || null;
+    let savedRange: Range | null = null;
+    let selectedText = '';
+
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      const containerEl =
+        range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.commonAncestorContainer as HTMLElement)
+          : range.commonAncestorContainer.parentElement;
+      const editEl = containerEl?.closest('[id^="edit-"]') as HTMLElement | null;
+      if (editEl) {
+        targetBlockId = editEl.id.replace('edit-', '');
+        savedRange = range.cloneRange();
+        selectedText = range.toString();
+      }
+    }
+
+    if (!savedRange && savedSelectionRef.current) {
+      savedRange = savedSelectionRef.current.range.cloneRange();
+      targetBlockId = savedSelectionRef.current.blockId;
+      selectedText = savedRange.toString();
+    }
+
+    if (!targetBlockId && blocksRef.current.length > 0) {
+      targetBlockId = blocksRef.current[0].id;
+    }
+
+    setSlashMenuState(null);
+    setContextMenuState(null);
+
+    onOpenLinkDialog(selectedText, (url: string, customText?: string) => {
+      if (!url || !targetBlockId) return;
+      const el = document.getElementById(`edit-${targetBlockId}`);
+      if (!el) return;
+
+      el.focus();
+      const linkLabel = (customText && customText.trim()) || selectedText.trim() || url;
+      const a = document.createElement('a');
+      a.setAttribute('href', url);
+      a.textContent = linkLabel;
+
+      const curSel = window.getSelection();
+      if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
+        savedRange.deleteContents();
+        savedRange.insertNode(a);
+        const afterRange = document.createRange();
+        afterRange.setStartAfter(a);
+        afterRange.collapse(true);
+        curSel?.removeAllRanges();
+        curSel?.addRange(afterRange);
+      } else {
+        // Append link cleanly at end of block
+        if (el.innerHTML && !el.innerHTML.endsWith(' ') && !el.innerHTML.endsWith('&nbsp;')) {
+          el.appendChild(document.createTextNode(' '));
+        }
+        el.appendChild(a);
+      }
+
+      const cleanHtml = stripSearchHighlightMarks(el.innerHTML);
+      const next = blocksRef.current.map((b) =>
+        b.id === targetBlockId ? { ...b, html: cleanHtml } : b
+      );
+      onUpdateBlocks(next);
+    });
+  }, [onOpenLinkDialog, focusedBlockId, onUpdateBlocks]);
+
+  useEffect(() => {
+    if (!registerInsertLinkAction) return;
+    registerInsertLinkAction(() => openLinkInsertForBlock());
+    return () => registerInsertLinkAction(null);
+  }, [registerInsertLinkAction, openLinkInsertForBlock]);
+
+  const handleLinkMenuEdit = useCallback((newText: string, newHref: string) => {
+    if (!linkMenuState) return;
+    const { anchorEl, blockId } = linkMenuState;
+    anchorEl.setAttribute('href', newHref);
+    anchorEl.textContent = newText;
+    const blockEl = document.getElementById(`edit-${blockId}`);
+    if (blockEl) {
+      const cleanHtml = stripSearchHighlightMarks(blockEl.innerHTML);
+      const next = blocksRef.current.map((b) =>
+        b.id === blockId ? { ...b, html: cleanHtml } : b
+      );
+      onUpdateBlocks(next);
+    }
+    setLinkMenuState(null);
+  }, [linkMenuState, onUpdateBlocks]);
+
+  const handleLinkMenuUnlink = useCallback(() => {
+    if (!linkMenuState) return;
+    const { anchorEl, blockId } = linkMenuState;
+    const parent = anchorEl.parentNode;
+    if (parent) {
+      const textNode = document.createTextNode(anchorEl.textContent || '');
+      parent.replaceChild(textNode, anchorEl);
+      const blockEl = document.getElementById(`edit-${blockId}`);
+      if (blockEl) {
+        const cleanHtml = stripSearchHighlightMarks(blockEl.innerHTML);
+        const next = blocksRef.current.map((b) =>
+          b.id === blockId ? { ...b, html: cleanHtml } : b
+        );
+        onUpdateBlocks(next);
+      }
+    }
+    setLinkMenuState(null);
+  }, [linkMenuState, onUpdateBlocks]);
 
   // Heading folding calculation:
   // H1 folds until next H1. H2 folds until next H1 or H2. H3 folds until next H1, H2, or H3.
@@ -1360,6 +1556,21 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
       return next;
     });
   }, []);
+
+  // Auto-unfold headings hiding the active search match & smoothly scroll active highlight into view
+  useEffect(() => {
+    if (!searchQuery || !activeMatchBlockId) return;
+    if (hiddenBlockIds.has(activeMatchBlockId)) {
+      setCollapsedHeadingIds(new Set());
+    }
+    const timer = window.setTimeout(() => {
+      const activeMark = wrapperRef.current?.querySelector('.mhz-md-search-highlight-active') as HTMLElement | null;
+      if (activeMark) {
+        activeMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, activeMatchIndex, activeMatchBlockId, hiddenBlockIds]);
 
   // Auto-adjust slash menu placement if close to bottom of screen
   useLayoutEffect(() => {
@@ -2139,7 +2350,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
 
   // Update block HTML from contentEditable
   const handleBlockInput = useCallback((e: React.FormEvent<HTMLDivElement>, blockId: string) => {
-    const newHtml = e.currentTarget.innerHTML;
+    const newHtml = stripSearchHighlightMarks(e.currentTarget.innerHTML);
     const current = blocksRef.current;
     const next = current.map(b => (b.id === blockId ? { ...b, html: newHtml } : b));
     onUpdateBlocks(next);
@@ -2336,6 +2547,14 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
     const index = currentBlocks.findIndex(b => b.id === blockId);
     if (index === -1) return;
     const block = currentBlocks[index];
+
+    // Ctrl+K -> Insert Link Dialog
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      e.stopPropagation();
+      openLinkInsertForBlock(blockId);
+      return;
+    }
 
     // If Slash Menu is open, handle navigation, sub-views & selection
     if (slashMenuState && slashMenuState.blockId === blockId) {
@@ -3434,6 +3653,8 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
       {blocks.map((block, idx) => {
         const isHidden = hiddenBlockIds.has(block.id);
         const isHeading = block.type === 'h1' || block.type === 'h2' || block.type === 'h3';
+        const isAnyHeading = /^h[1-6]$/.test(block.type);
+        const headingSlug = isAnyHeading ? slugifyHeading(block.html || '') : undefined;
         const isCollapsed = collapsedHeadingIds.has(block.id);
         const isFocused = focusedBlockId === block.id;
         const isSelected = selectedBlockIds.has(block.id);
@@ -3445,6 +3666,8 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
           <div
             key={block.id}
             data-block-id={block.id}
+            data-heading-slug={headingSlug || undefined}
+            data-custom-id={block.customId || undefined}
             className={`mhz-td-block-row mhz-td-row-${block.type} ${isFocused ? 'focused' : ''} ${isSelected ? 'selected' : ''} ${block.isRaw ? 'editing' : ''} ${isBeingDragged ? 'is-dragging' : ''} ${isDropTargetBefore ? 'drop-target-before' : ''} ${isDropTargetAfter ? 'drop-target-after' : ''}`}
             style={{ display: isHidden ? 'none' : undefined }}
             onMouseDown={(e) => {
@@ -3607,7 +3830,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                   <ContentBlock
                     id={`edit-${block.id}`}
                     dataBlockId={block.id}
-                    html={block.html || ''}
+                    html={highlightedHtmlMap.get(block.id) ?? (block.html || '')}
                     className={getBlockClassName(block)}
                     isEditing={true}
                     onInput={(e) => handleBlockInput(e, block.id)}
@@ -3623,9 +3846,29 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                     }}
                     onBlur={() => setFocusedBlockId(null)}
                     onClick={(e) => {
+                      const target = e.target as HTMLElement;
+                      const linkEl = target.closest('a') as HTMLAnchorElement | null;
+                      if (linkEl && (linkEl.getAttribute('href') || linkEl.href)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const rawHref = linkEl.getAttribute('href') || linkEl.href;
+                        if (e.ctrlKey || e.metaKey) {
+                          void navigateToLink(rawHref, baseDir, blocksRef.current);
+                          return;
+                        }
+                        const rect = linkEl.getBoundingClientRect();
+                        setLinkMenuState({
+                          href: rawHref,
+                          linkText: linkEl.textContent || '',
+                          anchorEl: linkEl,
+                          blockId: block.id,
+                          pos: { top: rect.bottom, left: rect.left, bottom: rect.top, right: rect.right },
+                        });
+                        return;
+                      }
+
                       setFocusedBlockId(block.id);
                       handleSelectBlock(block.id, e);
-                      const target = e.target as HTMLElement;
                       const cropWrapper = target.closest('.mhz-td-crop-wrapper');
                       const img = target.tagName === 'IMG' 
                         ? (target as HTMLImageElement) 
@@ -3701,6 +3944,14 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                       title="Strikethrough"
                     >
                       <Strikethrough size={13} />
+                    </button>
+                    <button
+                      className="mhz-td-menu-format-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => openLinkInsertForBlock(block.id)}
+                      title="Insert Link (Ctrl+K)"
+                    >
+                      <LinkIcon size={13} />
                     </button>
                     <button
                       className="mhz-td-menu-format-btn danger"
@@ -3916,6 +4167,20 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
         );
       })}
 
+      {/* Link Popover Menu (Open / Copy / Edit / Unlink) */}
+      {linkMenuState && (
+        <LinkMenu
+          href={linkMenuState.href}
+          linkText={linkMenuState.linkText}
+          anchorEl={linkMenuState.anchorEl}
+          pos={linkMenuState.pos}
+          onClose={() => setLinkMenuState(null)}
+          onOpen={(url) => void navigateToLink(url, baseDir, blocksRef.current)}
+          onEdit={handleLinkMenuEdit}
+          onUnlink={handleLinkMenuUnlink}
+        />
+      )}
+
       {/* Add New Block Button at Bottom */}
       <button
         className="mhz-td-add-btn"
@@ -3971,6 +4236,14 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
               title="Strikethrough"
             >
               <Strikethrough size={13} />
+            </button>
+            <button
+              className="mhz-td-menu-format-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => openLinkInsertForBlock(contextMenuState.blockId)}
+              title="Insert Link (Ctrl+K)"
+            >
+              <LinkIcon size={13} />
             </button>
             <button
               className="mhz-td-menu-format-btn danger"

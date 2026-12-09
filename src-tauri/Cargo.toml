@@ -12,7 +12,7 @@ edition = "2021"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "mhzipy_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -76,9 +76,14 @@ windows61 = { package = "windows", version = "0.61", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging"] }
 
-# dev 빌드에서도 압축/이미지/PDF/정규식 등 의존 크레이트는 최적화하여 디버그 체감 속도 개선
+# dev 빌드 디버그 심볼 축소 (파일명/줄번호 백트레이스는 유지)
+[profile.dev]
+debug = "line-tables-only"
+
+# dev 빌드에서도 압축/이미지/PDF/정규식 등 의존 크레이트는 최적화하고 디버그 심볼 제거
 [profile.dev.package."*"]
 opt-level = 2
+debug = 0
 
 [profile.release]
 lto = "thin"

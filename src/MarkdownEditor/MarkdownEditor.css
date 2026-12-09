@@ -3068,5 +3068,574 @@ img.selected-image-outline,
   border-radius: 4px;
 }
 
+/* =========================================================
+   Search & Replace Floating Bar (Ctrl+F / Ctrl+H)
+   ========================================================= */
+.mhz-md-search-bar {
+  position: fixed;
+  top: 76px;
+  right: 18px;
+  z-index: 9600;
+  min-width: 360px;
+  max-width: 460px;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 10px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.6);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #e2e8f0;
+}
+
+.mhz-md-search-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mhz-md-search-input-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.mhz-md-search-lead-icon {
+  position: absolute;
+  left: 8px;
+  color: #64748b;
+  pointer-events: none;
+}
+
+.mhz-md-search-input {
+  width: 100%;
+  background: #020617;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 6px;
+  color: #f8fafc;
+  font-size: 12px;
+  padding: 5px 24px 5px 26px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.mhz-md-search-input.no-lead-icon {
+  padding-left: 8px;
+}
+
+.mhz-md-search-input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+}
+
+.mhz-md-search-clear-btn {
+  position: absolute;
+  right: 5px;
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.mhz-md-search-clear-btn:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.mhz-md-search-count {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #94a3b8;
+  min-width: 42px;
+  text-align: center;
+  user-select: none;
+}
+
+.mhz-md-search-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #cbd5e1;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.12s ease;
+}
+
+.mhz-md-search-icon-btn:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.16);
+  color: #f8fafc;
+}
+
+.mhz-md-search-icon-btn.active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #38bdf8;
+}
+
+.mhz-md-search-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.mhz-md-search-action-btn {
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+
+.mhz-md-search-action-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+
+.mhz-md-search-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Search Highlight Marks (WYSIWYG & Preview) */
+mark.mhz-md-search-highlight {
+  background-color: #fef08a;
+  color: #0f172a;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+mark.mhz-md-search-highlight.mhz-md-search-highlight-active {
+  background-color: #f97316;
+  color: #ffffff;
+  font-weight: 700;
+  outline: 2px solid #ea580c;
+  box-shadow: 0 0 8px rgba(249, 115, 22, 0.65);
+  position: relative;
+  z-index: 5;
+}
+
+/* Anchor Link Jump Highlight */
+.mhz-md-anchor-flash {
+  outline: 2px solid #38bdf8 !important;
+  background-color: rgba(56, 189, 248, 0.22) !important;
+  border-radius: 6px;
+  transition: outline-color 0.3s ease, background-color 0.3s ease;
+}
+
+/* Clickable links in WYSIWYG & Preview */
+.mhz-td-block-content a,
+.mhz-md-preview-content a {
+  color: #38bdf8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.mhz-td-block-content a:hover,
+.mhz-md-preview-content a:hover {
+  color: #7dd3fc;
+}
+
+/* =========================================================
+   Link Popover Menu (LinkMenu)
+   ========================================================= */
+.mhz-md-link-menu {
+  position: fixed;
+  z-index: 10050;
+  min-width: 280px;
+  max-width: 380px;
+  background: rgba(15, 23, 42, 0.97);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.65);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #f1f5f9;
+}
+
+.mhz-md-link-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  padding-bottom: 6px;
+}
+
+.mhz-md-link-menu-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mhz-md-link-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mhz-md-link-menu-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mhz-md-link-menu-close:hover {
+  background: rgba(148, 163, 184, 0.16);
+  color: #f8fafc;
+}
+
+.mhz-md-link-menu-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: #7dd3fc;
+  background: #020617;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 6px;
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+
+.mhz-md-link-menu-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mhz-md-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.mhz-md-link-btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  color: #ffffff;
+}
+
+.mhz-md-link-btn.primary {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.mhz-md-link-btn.primary:hover:not(:disabled) {
+  background: #0ea5e9;
+}
+
+.mhz-md-link-btn.danger {
+  background: rgba(127, 29, 29, 0.35);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.mhz-md-link-btn.danger:hover:not(:disabled) {
+  background: rgba(153, 27, 27, 0.55);
+  color: #fecaca;
+}
+
+.mhz-md-link-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.mhz-md-link-menu-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mhz-md-link-menu-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mhz-md-link-menu-field label,
+.mhz-md-link-dialog-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+
+.mhz-md-link-menu-field input,
+.mhz-md-link-dialog-field input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #020617;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 6px;
+  padding: 6px 9px;
+  color: #f8fafc;
+  font-size: 12px;
+  outline: none;
+}
+
+.mhz-md-link-menu-field input.mono,
+.mhz-md-link-dialog-field input.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.mhz-md-link-menu-field input:focus,
+.mhz-md-link-dialog-field input:focus {
+  border-color: #38bdf8;
+}
+
+.mhz-md-link-menu-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* =========================================================
+   Insert Link Modal Dialog (LinkDialog)
+   ========================================================= */
+.mhz-md-link-dialog {
+  width: 540px;
+  max-width: 92vw;
+  max-height: 82vh;
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 12px;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75), 0 0 20px rgba(56, 189, 248, 0.14);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f1f5f9;
+}
+
+.mhz-md-link-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: rgba(15, 23, 42, 0.95);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.mhz-md-link-dialog-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+  background: rgba(2, 6, 23, 0.45);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.mhz-md-link-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 11px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.mhz-md-link-tab:hover {
+  color: #e2e8f0;
+}
+
+.mhz-md-link-tab.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+  font-weight: 600;
+}
+
+.mhz-md-link-dialog-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.mhz-md-link-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mhz-md-link-anchor-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.5);
+  padding: 8px;
+}
+
+.mhz-md-link-anchor-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #020617;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.mhz-md-link-anchor-search input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: #f8fafc;
+  font-size: 12px;
+  outline: none;
+}
+
+.mhz-md-link-anchor-list {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mhz-md-link-anchor-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.mhz-md-link-anchor-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: all 0.1s ease;
+}
+
+.mhz-md-link-anchor-item:hover {
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.mhz-md-link-anchor-item.selected {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.mhz-md-link-anchor-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  flex-shrink: 0;
+}
+
+.mhz-md-link-anchor-title {
+  flex: 1;
+  font-size: 12px;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mhz-md-link-anchor-ref {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #64748b;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mhz-md-link-file-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(2, 6, 23, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.mhz-md-link-file-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.mhz-md-link-rel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.mhz-md-link-file-hint {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.mhz-md-link-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  background: rgba(2, 6, 23, 0.55);
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
 
 
