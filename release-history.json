@@ -1,5 +1,50 @@
 [
   {
+    "version": "1.0.7",
+    "date": "2026-12-09",
+    "notes": {
+      "ko": [
+        "MHZipy Version 1.0.7 Released!"
+      ],
+      "en": [
+        "MHZipy Version 1.0.7 Released!"
+      ],
+      "ja": [
+        "MHZipy バージョン 1.0.7 がリリースされました!"
+      ]
+    }
+  },
+  {
+    "version": "1.0.7",
+    "date": "2026-12-09",
+    "notes": {
+      "ko": [
+        "PDF 수정 기능 추가"
+      ],
+      "en": [
+        "Added PDF editing function"
+      ],
+      "ja": [
+        "PDF修正機能を追加"
+      ]
+    }
+  },
+  {
+    "version": "1.0.6",
+    "date": "2026-12-09",
+    "notes": {
+      "ko": [
+        "MHZipy Version 1.0.6 Released!"
+      ],
+      "en": [
+        "MHZipy Version 1.0.6 Released!"
+      ],
+      "ja": [
+        "MHZipy バージョン 1.0.6 がリリースされました!"
+      ]
+    }
+  },
+  {
     "version": "1.0.6",
     "date": "2026-12-09",
     "notes": {

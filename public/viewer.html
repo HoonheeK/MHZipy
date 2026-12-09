@@ -86,6 +86,10 @@
         .pdf-tool-btn.primary:hover {
             background: #1d4ed8;
         }
+        #btn-header-save:hover {
+            background: #047857 !important;
+            border-color: #34d399 !important;
+        }
         .pdf-tool-btn:disabled,
         .pdf-tool-btn.disabled {
             opacity: 0.28 !important;
@@ -406,6 +410,8 @@
         #search-controls { padding: 8px 12px; display: flex; align-items: center; gap: 6px; position: relative; }
         #search-input { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; outline: none; flex: 1; min-width: 140px; font-size: 13px; }
         #search-input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,0.18); }
+        #search-input.no-results { border-color: #ef4444; background-color: #fef2f2; }
+        #search-input.no-results:focus { border-color: #dc2626; box-shadow: 0 0 0 2px rgba(220,38,38,0.18); }
         .search-btn { cursor: pointer; padding: 4px 8px; background: #eee; border: 1px solid #ccc; border-radius: 4px; font-size: 12px; flex-shrink: 0; }
         .search-btn:hover { background: #ddd; }
         .search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -457,6 +463,15 @@
         }
         .search-result-item:hover { background-color: #f0f0f0; }
         .search-result-item.active { background-color: #e6f7ff; font-weight: bold; }
+        .search-empty-state {
+            padding: 12px 14px;
+            font-size: 12.5px;
+            color: #dc2626;
+            background-color: #fef2f2;
+            text-align: center;
+            line-height: 1.4;
+            word-break: break-word;
+        }
         
         /* Highlights */
         .highlight { position: absolute; background-color: rgba(255, 255, 0, 0.3); mix-blend-mode: multiply; pointer-events: none; }
@@ -1225,6 +1240,10 @@
             </button>
             <button type="button" class="pdf-tool-btn" id="btn-bookmark-pdf" title="Bookmarks & Outline (Add and manage bookmarks)">
                 <span>🔖</span>
+            </button>
+            <div class="pdf-header-sep" id="sep-header-save" style="display: none;"></div>
+            <button type="button" class="pdf-tool-btn" id="btn-header-save" title="Save Modified PDF (Ctrl+S)" style="display: none; width: auto; padding: 0 10px; gap: 5px; font-size: 12px; font-weight: 600; background: #059669; border-color: #10b981; color: #ffffff;">
+                <span>💾</span><span>Save</span>
             </button>
         </div>
 
@@ -2134,13 +2153,17 @@
             });
         }
 
-        async function renderPdf(fileUrl, title, storageId) {
+        async function renderPdf(fileUrl, title, storageId, directBytes = null) {
             const loadingEl = document.getElementById('loading');
             const container = document.getElementById('viewer-content');
 
             if (title) {
                 document.title = title;
             }
+
+            // 새 문서 로드 또는 덮어쓰기 리로드 시 기존 미저장 편집 오버레이 초기화
+            _pendingPreservedOverlays = [];
+            document.querySelectorAll('.edit-whiteout-box, .edit-text-box, .placed-overlay-item, .annot-sticky-note').forEach(el => el.remove());
 
             // 이전 문서 파기 (메모리 누수 방지)
             _searchToken++;
@@ -2164,7 +2187,7 @@
                 return;
             }
 
-            if (!fileUrl && !storageId && !window.__PDF_BASE64__) {
+            if (!fileUrl && !storageId && !window.__PDF_BASE64__ && !directBytes) {
                 loadingEl.textContent = 'PDF file is not specified.';
                 return;
             }
@@ -2172,7 +2195,11 @@
             let loadingTask;
             try {
                 let data;
-                if (window.__PDF_BASE64__) {
+                if (directBytes) {
+                    // -1. 메모리 상의 최신 PDF 바이트 직접 로드 (덮어쓰기 저장 후 즉시 리로드용)
+                    const u8 = directBytes instanceof Uint8Array ? directBytes : new Uint8Array(directBytes);
+                    data = u8.slice().buffer;
+                } else if (window.__PDF_BASE64__) {
                     // 0. Tauri에서 주입한 base64 데이터 사용 (빠르고 CORS 문제 없음)
                     const binaryString = atob(window.__PDF_BASE64__);
                     const len = binaryString.length;
@@ -2314,6 +2341,7 @@
         let _pageDataList = [];       // 모든 페이지의 메타데이터
         let _renderedPages = new Set(); // 이미 렌더링된 페이지 인덱스
         let _renderVersion = 0;       // 줌 변경 시 이전 렌더링 취소용
+        let _pendingPreservedOverlays = []; // 창 리사이즈/줌 재렌더링 시 미저장 편집 오버레이 보존용
 
         // PDFPageProxy 캐시 헬퍼 (줌/회전/검색/썸네일 간 재사용)
         async function getCachedPage(pageNum) {
@@ -2575,7 +2603,34 @@
         async function renderPages() {
             const container = document.getElementById('viewer-content');
             const scrollContainer = document.getElementById('viewer-scroll-container');
+
+            // 리사이즈/줌 재렌더링 전 현재 페이지 위의 편집 오버레이(텍스트, 박스, 이미지, 스티커 메모) 스냅샷 보존
+            const prevFocusedEl = document.activeElement;
+            const currentOverlays = [];
+            container.querySelectorAll('.page-wrapper').forEach(pw => {
+                const pNum = parseInt(pw.id.replace('page-', ''), 10);
+                const oldW = pw.offsetWidth;
+                const oldH = pw.offsetHeight;
+                if (!pNum || !oldW || !oldH) return;
+                pw.querySelectorAll('.edit-whiteout-box, .edit-text-box, .placed-overlay-item, .annot-sticky-note').forEach(el => {
+                    currentOverlays.push({
+                        pageNum: pNum,
+                        el,
+                        rx: el.offsetLeft / oldW,
+                        ry: el.offsetTop / oldH,
+                        rw: el.offsetWidth / oldW,
+                        rh: el.offsetHeight / oldH,
+                        isTextBox: el.classList.contains('edit-text-box'),
+                    });
+                });
+            });
+            if (currentOverlays.length > 0) {
+                _pendingPreservedOverlays = currentOverlays;
+            }
+
+            window.__isPreservingOverlays = true;
             container.innerHTML = '';
+            window.__isPreservingOverlays = false;
             searchResults = [];
 
             // 이전 렌더링 무효화
@@ -2638,6 +2693,34 @@
 
             if (version !== _renderVersion) return;
             container.appendChild(frag);
+
+            // 보존해 둔 미저장 편집 오버레이를 새 스케일에 맞춰 복원
+            if (_pendingPreservedOverlays.length > 0) {
+                const overlaysToRestore = _pendingPreservedOverlays;
+                _pendingPreservedOverlays = [];
+                for (const item of overlaysToRestore) {
+                    const targetPageEl = document.getElementById(`page-${item.pageNum}`);
+                    if (!targetPageEl) continue;
+                    const newW = parseFloat(targetPageEl.style.width) || targetPageEl.offsetWidth;
+                    const newH = parseFloat(targetPageEl.style.height) || targetPageEl.offsetHeight;
+                    if (!newW || !newH) continue;
+
+                    item.el.style.left = `${Math.max(0, item.rx * newW)}px`;
+                    item.el.style.top = `${Math.max(0, item.ry * newH)}px`;
+                    if (item.isTextBox) {
+                        if (typeof window.__syncEditTextBoxScale === 'function') {
+                            window.__syncEditTextBoxScale(item.el);
+                        }
+                    } else {
+                        item.el.style.width = `${Math.max(8, item.rw * newW)}px`;
+                        item.el.style.height = `${Math.max(8, item.rh * newH)}px`;
+                    }
+                    targetPageEl.appendChild(item.el);
+                }
+                if (prevFocusedEl && document.body.contains(prevFocusedEl) && typeof prevFocusedEl.focus === 'function') {
+                    prevFocusedEl.focus();
+                }
+            }
 
             // 컨테이너 너비 및 레이아웃 동적 조정:
             const availableWidth = scrollContainer ? (scrollContainer.clientWidth - 48) : 800;
@@ -3075,9 +3158,11 @@
             const fillEl = document.getElementById('search-progress-fill');
             const prevBtn = document.getElementById('search-prev');
             const nextBtn = document.getElementById('search-next');
+            const inputEl = document.getElementById('search-input');
             if (!statusEl) return;
 
             statusEl.classList.remove('searching', 'no-results');
+            if (inputEl) inputEl.classList.remove('no-results');
 
             if (state === 'searching') {
                 if (bar) bar.classList.add('is-searching');
@@ -3111,7 +3196,8 @@
                 if (prevBtn) prevBtn.disabled = true;
                 if (nextBtn) nextBtn.disabled = true;
                 statusEl.classList.add('no-results');
-                statusEl.textContent = 'No matches (0/0)';
+                if (inputEl) inputEl.classList.add('no-results');
+                statusEl.textContent = '결과 없음 (0/0)';
             } else {
                 if (bar) bar.classList.remove('is-searching');
                 if (prevBtn) prevBtn.disabled = false;
@@ -3357,6 +3443,11 @@
                     }
                     updateSearchFocus(shouldScroll);
                 } else {
+                    const emptyEl = document.createElement('div');
+                    emptyEl.className = 'search-empty-state';
+                    emptyEl.textContent = `🔍 "${trimmedQuery}" 에 대한 검색 결과가 없습니다.`;
+                    resultsContainer.appendChild(emptyEl);
+                    resultsContainer.classList.add('has-results');
                     setSearchUiState('no-results');
                 }
             } catch (err) {
@@ -5331,11 +5422,17 @@
                     });
 
                     if (isOverwrite) {
-                        showToast(`💾 Original PDF file has been overwritten!\n${targetPath.split(/[/\\]/).pop()}`, '✅', 4000);
-                        // 원본 파일 덮어쓰기 후 화면 즉시 새로고침
-                        setTimeout(() => {
-                            window.location.reload();
-                        }, 1200);
+                        showToast(`💾 Original PDF file has been overwritten!\n${targetPath.split(/[/\\]/).pop()}`, '✅', 3500);
+                        // Pre-warmed 창에서 window.location.reload() 시 pdfPath가 유실되어 빈 화면이 되는 문제 방지:
+                        // 저장된 최신 바이트로 문서를 즉시 인플레이스 리로드하고 현재 페이지 위치 복원
+                        const prevPage = selectedPageNum || parseInt(document.getElementById('current-page')?.textContent) || 1;
+                        const isWindows = navigator.userAgent.includes('Windows');
+                        const reloadUrl = (isWindows ? 'http://pdf-data.localhost/' : 'pdf-data://localhost/') + encodeURIComponent(targetPath);
+                        const reloadTitle = targetPath.split(/[/\\]/).pop() || document.title;
+                        await renderPdf(reloadUrl, reloadTitle, null, bytes);
+                        if (prevPage > 1 && pdfDoc && prevPage <= pdfDoc.numPages) {
+                            await goToPage(prevPage, false);
+                        }
                     } else {
                         showToast(`💾 New PDF saved successfully!\n${targetPath.split(/[/\\]/).pop()}`, '✅', 4000);
                     }
@@ -6023,6 +6120,74 @@
                 });
             }
 
+            // WinAnsi 범위 밖 문자(한자, 한글, 일본어, 특수문자, 이모지 등)를 안전하게 PDF에 그리는 헬퍼
+            // ASCII 텍스트는 벡터 drawText 사용, 비-ASCII 또는 인코딩 실패 시 고해상도(4x) 투명 PNG로 렌더링 후 삽입
+            async function drawUnicodeSafePdfText(pdfDocLib, page, text, {
+                x,
+                topY,
+                size = 14,
+                color = PDFLib.rgb(0, 0, 0),
+                colorHex = '#000000',
+                fontFamily = 'sans-serif',
+            }) {
+                if (!text) return;
+                const isAsciiOnly = /^[\x20-\x7E]*$/.test(text);
+                if (isAsciiOnly) {
+                    try {
+                        page.drawText(text, {
+                            x,
+                            y: topY - size * 0.85,
+                            size,
+                            color,
+                        });
+                        return;
+                    } catch (_) {
+                        // WinAnsi 인코딩 예외 시 PNG 폴백으로 진행
+                    }
+                }
+
+                const measureCanvas = document.createElement('canvas');
+                const mCtx = measureCanvas.getContext('2d');
+                mCtx.font = `${size}px ${fontFamily}`;
+                const metrics = mCtx.measureText(text);
+
+                const ascent = metrics.actualBoundingBoxAscent || size * 0.85;
+                const descent = metrics.actualBoundingBoxDescent || size * 0.25;
+                const textW = Math.max(
+                    metrics.width || 0,
+                    (metrics.actualBoundingBoxLeft || 0) + (metrics.actualBoundingBoxRight || 0),
+                    size * 0.5
+                );
+
+                const padX = Math.max(1, size * 0.08);
+                const padTop = Math.max(1, size * 0.1);
+                const padBottom = Math.max(1, size * 0.12);
+                const boxW = textW + padX * 2;
+                const boxH = Math.max(size, ascent + descent) + padTop + padBottom;
+
+                // 4x 고해상도(약 288 DPI) 렌더링 (메모리 보호를 위해 최대 4096px 제한)
+                const scale = Math.min(4, 4096 / Math.max(boxW, boxH, 1));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.ceil(boxW * scale));
+                canvas.height = Math.max(1, Math.ceil(boxH * scale));
+
+                const ctx = canvas.getContext('2d');
+                ctx.scale(scale, scale);
+                ctx.font = `${size}px ${fontFamily}`;
+                ctx.fillStyle = colorHex;
+                ctx.textBaseline = 'alphabetic';
+                ctx.fillText(text, padX, padTop + ascent);
+
+                const pngDataUrl = canvas.toDataURL('image/png');
+                const pngImage = await pdfDocLib.embedPng(pngDataUrl);
+                page.drawImage(pngImage, {
+                    x: x - padX,
+                    y: topY + padTop - boxH,
+                    width: boxW,
+                    height: boxH,
+                });
+            }
+
             document.getElementById('btn-place-save')?.addEventListener('click', async () => {
                 if (!activeOverlayItem) return;
                 const pageNum = parseInt(activeOverlayItem.dataset.pageNum) || 1;
@@ -6097,6 +6262,7 @@
                     btnRedo.style.opacity = annotRedoStack.length > 0 ? '1' : '0.4';
                     btnRedo.style.pointerEvents = annotRedoStack.length > 0 ? 'auto' : 'none';
                 }
+                if (typeof window.updateHeaderSaveButton === 'function') window.updateHeaderSaveButton();
             }
 
             function pushUndoAction(action) {
@@ -6279,7 +6445,6 @@
                     document.querySelectorAll('#toolbar-annotate .float-tool-btn').forEach(b => b.classList.remove('active'));
                     document.getElementById('btn-annot-eraser').classList.add('active');
                     updateAnnotCanvasCursor('pointer');
-                    showToast('Click or drag over any stroke to delete the entire object.', '🧹', 2500);
                 });
 
                 document.getElementById('btn-annot-note')?.addEventListener('click', () => {
@@ -6287,7 +6452,6 @@
                     document.querySelectorAll('#toolbar-annotate .float-tool-btn').forEach(b => b.classList.remove('active'));
                     document.getElementById('btn-annot-note').classList.add('active');
                     updateAnnotCanvasCursor('cell');
-                    showToast('Click anywhere on the page to place a Sticky Note.', '💬', 2500);
                 });
 
                 // Undo / Redo 버튼 클릭 이벤트
@@ -6381,9 +6545,9 @@
                             }
 
                             // 2. 스티커 메모 합성 (노란색 박스 + 텍스트)
-                            pageEl.querySelectorAll('.annot-sticky-note').forEach(note => {
+                            for (const note of pageEl.querySelectorAll('.annot-sticky-note')) {
                                 const textVal = note.querySelector('textarea')?.value || '';
-                                if (!textVal.trim()) return;
+                                if (!textVal.trim()) continue;
 
                                 const nRect = note.getBoundingClientRect();
                                 const rx = (nRect.left - pRect.left) / pRect.width;
@@ -6404,20 +6568,21 @@
                                     height: targetH,
                                     color: PDFLib.rgb(1, 0.94, 0.54) // #fef08a
                                 });
-                                // 텍스트
+                                // 텍스트 (한글/한자 등 유니코드 지원)
                                 const lines = textVal.split('\n');
-                                let lineY = targetY + targetH - 14;
+                                let lineTopY = targetY + targetH - 6;
                                 for (const line of lines) {
-                                    if (lineY < targetY + 6) break;
-                                    page.drawText(line.substring(0, 32), {
+                                    if (lineTopY - 10 < targetY + 4) break;
+                                    await drawUnicodeSafePdfText(pdfDocLib, page, line.substring(0, 32), {
                                         x: targetX + 6,
-                                        y: lineY,
+                                        topY: lineTopY,
                                         size: 10,
-                                        color: PDFLib.rgb(0.44, 0.25, 0.07)
+                                        color: PDFLib.rgb(0.44, 0.25, 0.07),
+                                        colorHex: '#704012'
                                     });
-                                    lineY -= 12;
+                                    lineTopY -= 12;
                                 }
-                            });
+                            }
                         }
 
                         const savedBytes = await pdfDocLib.save();
@@ -6781,6 +6946,11 @@
                 }
             }
 
+            window.__syncEditTextBoxScale = (box) => {
+                const sizePt = parseFloat(box?.dataset?.fontSize) || 14;
+                applyTextBoxFontSize(box, sizePt);
+            };
+
             function syncEditModeOptionsUI() {
                 const rectOpts = document.getElementById('edit-rect-options');
                 const textOpts = document.getElementById('edit-text-options');
@@ -6926,7 +7096,6 @@
                     selectTextBox(null);
                     document.getElementById('btn-edit-text')?.classList.remove('active');
                     document.getElementById('btn-edit-whiteout')?.classList.add('active');
-                    showToast('Drag on the page to draw a rectangle (Fill or Outline).', '◻️', 2500);
                 });
 
                 document.getElementById('btn-rect-mode-fill')?.addEventListener('click', () => {
@@ -7021,7 +7190,6 @@
                     document.getElementById('btn-edit-whiteout')?.classList.remove('active');
                     document.getElementById('btn-edit-text')?.classList.add('active');
                     selectRectBox(null);
-                    showToast('Click anywhere on the page to insert text.', '🔤', 2500);
                 });
 
                 const applyEditTextSizeChange = (newSizePt, refocusInput = false) => {
@@ -7151,11 +7319,12 @@
                             const rx = (bRect.left - pRect.left) / pRect.width;
                             const ry = (bRect.top - pRect.top) / pRect.height;
 
-                            page.drawText(textVal, {
+                            await drawUnicodeSafePdfText(pdfDocLib, page, textVal, {
                                 x: rx * pW,
-                                y: pH - (ry * pH) - fontSizePt * 0.85,
+                                topY: pH - (ry * pH),
                                 size: fontSizePt,
-                                color: PDFLib.rgb(0, 0, 0)
+                                color: PDFLib.rgb(0, 0, 0),
+                                colorHex: '#000000'
                             });
                         }
 
@@ -7420,6 +7589,10 @@
                 });
 
                 input.addEventListener('blur', (e) => {
+                    // 창 리사이즈/줌으로 오버레이 재부착 중에는 빈 텍스트 박스를 삭제하지 않음
+                    if (window.__isPreservingOverlays) {
+                        return;
+                    }
                     // 툴바의 텍스트 크기 컨트롤 클릭 시에는 빈 텍스트 박스를 삭제하지 않음
                     if (e.relatedTarget && e.relatedTarget.closest('#toolbar-edit')) {
                         return;
@@ -7502,11 +7675,72 @@
                 setTimeout(() => input.focus(), 40);
             }
 
-            // === Header Buttons: Capture ===
+            // === Header Buttons: Capture & Dynamic Save ===
             document.getElementById('btn-header-capture')?.addEventListener('click', () => {
                 const regionBtn = document.getElementById('capture-region');
                 if (regionBtn) regionBtn.click();
             });
+
+            function getPendingPdfChangesState() {
+                const hasWhiteout = document.querySelectorAll('.edit-whiteout-box').length > 0;
+                const hasText = Array.from(document.querySelectorAll('.edit-text-box input')).some(inp => (inp.value || '').trim().length > 0);
+                const hasImage = Array.from(document.querySelectorAll('.placed-overlay-item')).some(el => el.querySelector('img'));
+                const hasStickyNote = Array.from(document.querySelectorAll('.annot-sticky-note textarea')).some(ta => (ta.value || '').trim().length > 0);
+                const hasStrokes = Array.isArray(annotStrokes) && annotStrokes.length > 0;
+                const hasPlaceItem = Boolean(document.getElementById('toolbar-place-item')?.classList.contains('active'));
+                return {
+                    hasEdit: hasWhiteout || hasText || hasImage,
+                    hasAnnot: hasStickyNote || hasStrokes,
+                    hasPlaceItem,
+                };
+            }
+
+            window.updateHeaderSaveButton = () => {
+                const btnHeaderSave = document.getElementById('btn-header-save');
+                const sepHeaderSave = document.getElementById('sep-header-save');
+                if (!btnHeaderSave) return;
+                const st = getPendingPdfChangesState();
+                const isDirty = st.hasEdit || st.hasAnnot || st.hasPlaceItem;
+                btnHeaderSave.style.display = isDirty ? 'inline-flex' : 'none';
+                if (sepHeaderSave) sepHeaderSave.style.display = isDirty ? 'block' : 'none';
+            };
+
+            document.getElementById('btn-header-save')?.addEventListener('click', () => {
+                const st = getPendingPdfChangesState();
+                if (st.hasPlaceItem) {
+                    document.getElementById('btn-place-save')?.click();
+                } else if (st.hasEdit) {
+                    document.getElementById('btn-edit-save')?.click();
+                } else if (st.hasAnnot) {
+                    document.getElementById('btn-annot-save')?.click();
+                }
+            });
+
+            // Ctrl+S 단축키로 수정된 PDF 저장
+            window.addEventListener('keydown', (e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                    const st = getPendingPdfChangesState();
+                    if (st.hasEdit || st.hasAnnot || st.hasPlaceItem) {
+                        e.preventDefault();
+                        document.getElementById('btn-header-save')?.click();
+                    }
+                }
+            });
+
+            // #viewer-content 내 편집 요소(텍스트, 박스, 이미지, 메모) 추가/삭제 및 입력 실시간 감지
+            const viewerContentForDirty = document.getElementById('viewer-content');
+            if (viewerContentForDirty) {
+                const dirtyObserver = new MutationObserver(() => {
+                    window.updateHeaderSaveButton();
+                });
+                dirtyObserver.observe(viewerContentForDirty, { childList: true, subtree: true });
+                viewerContentForDirty.addEventListener('input', (e) => {
+                    if (e.target && (e.target.closest('.edit-text-box') || e.target.closest('.annot-sticky-note'))) {
+                        window.updateHeaderSaveButton();
+                    }
+                });
+            }
+            window.updateHeaderSaveButton();
         };
 
         initPdfWindowControls();
