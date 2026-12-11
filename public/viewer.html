@@ -1156,6 +1156,79 @@
             outline: 1px dashed rgba(56, 189, 248, 0.85);
             outline-offset: 2px;
         }
+        .annot-sticky-note {
+            box-sizing: border-box;
+        }
+        .annot-sticky-note:hover,
+        .annot-sticky-note:focus-within {
+            outline: 1.5px dashed rgba(56, 189, 248, 0.85);
+            outline-offset: 1px;
+        }
+        .annot-sticky-note .resize-handle {
+            position: absolute;
+            right: -4px;
+            bottom: -4px;
+            width: 10px;
+            height: 10px;
+            background: #38bdf8;
+            border: 1.5px solid #fff;
+            cursor: se-resize;
+            border-radius: 2px;
+            z-index: 60;
+            opacity: 0;
+            transition: opacity 0.15s ease;
+        }
+        .annot-sticky-note:hover .resize-handle,
+        .annot-sticky-note:focus-within .resize-handle {
+            opacity: 1;
+        }
+        .annot-sticky-note .note-drag-bar {
+            position: absolute;
+            top: -20px;
+            left: 0;
+            right: 0;
+            height: 20px;
+            background: #eab308;
+            color: #422006;
+            border-radius: 4px 4px 0 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 6px;
+            font-size: 10.5px;
+            font-weight: 600;
+            cursor: grab;
+            user-select: none;
+            box-sizing: border-box;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.15s ease;
+            z-index: 60;
+        }
+        .annot-sticky-note:hover .note-drag-bar,
+        .annot-sticky-note:focus-within .note-drag-bar,
+        .annot-sticky-note.dragging .note-drag-bar {
+            opacity: 1;
+            pointer-events: auto;
+        }
+        .annot-sticky-note.dragging .note-drag-bar {
+            cursor: grabbing;
+            background: #ca8a04;
+        }
+        .annot-sticky-note .note-del-btn {
+            background: transparent;
+            border: none;
+            color: #422006;
+            font-size: 11px;
+            line-height: 1;
+            padding: 1px 3px;
+            border-radius: 3px;
+            cursor: pointer;
+        }
+        .annot-sticky-note .note-del-btn:hover {
+            background: rgba(0, 0, 0, 0.14);
+            color: #7f1d1d;
+        }
 
         /* Signature Canvas Pad */
         #sig-canvas {
@@ -1222,10 +1295,6 @@
             </button>
             <button type="button" class="pdf-tool-btn disabled" id="btn-unlock-pdf" disabled title="Unlock PDF (Document is not password-protected)">
                 <span>🔓</span>
-            </button>
-            <div class="pdf-header-sep"></div>
-            <button type="button" class="pdf-tool-btn" id="btn-header-capture" title="Capture Region (Select area to copy to clipboard)">
-                <span>🔲</span>
             </button>
             <div class="pdf-header-sep"></div>
             <!-- Feature Buttons -->
@@ -1322,8 +1391,8 @@
                 <button class="zoom-btn" id="capture-full" title="Capture Page (Click page to copy)">📷</button>
                 <button class="zoom-btn" id="capture-region" title="Capture Region (Drag box to copy)">🔲</button>
                 <span class="zoom-divider"></span>
-                <button class="zoom-btn active" id="btn-layout-grid" title="Multi Grid Mode (다중 그리드 보기)">⊞</button>
-                <button class="zoom-btn" id="btn-layout-single" title="Single Column Mode (세로 1열 보기)">📄</button>
+                <button class="zoom-btn active" id="btn-layout-grid" title="Multi Grid Mode">⊞</button>
+                <button class="zoom-btn" id="btn-layout-single" title="Single Column Mode">📄</button>
                 <span class="zoom-divider"></span>
                 <button class="zoom-btn" id="rotate-ccw" title="Rotate Counter-Clockwise">↺</button>
                 <button class="zoom-btn" id="rotate-cw" title="Rotate Clockwise">↻</button>
@@ -1333,9 +1402,9 @@
                 <button class="zoom-btn" id="zoom-in" title="Zoom In">+</button>
                 <button class="zoom-btn" id="fit-width" title="Fit to Width">↔</button>
                 <span class="zoom-divider"></span>
-                <button class="zoom-btn" id="zoom-controls-hide-btn" title="Hide Menu Bar (메뉴 바 숨기기)" style="font-size: 11px; opacity: 0.75;">✕</button>
+                <button class="zoom-btn" id="zoom-controls-hide-btn" title="Hide Menu Bar" style="font-size: 11px; opacity: 0.75;">✕</button>
             </div>
-            <button id="zoom-controls-restore-btn" title="Show Menu Bar (메뉴 바 표시)">🛠️</button>
+            <button id="zoom-controls-restore-btn" title="Show Menu Bar">🛠️</button>
         </div>
 
         <div id="context-menu">
@@ -1574,7 +1643,7 @@
         </div>
         <div id="edit-text-options" style="display: none; align-items: center; gap: 6px;">
             <div class="float-tool-group">
-                <button type="button" class="float-tool-btn" id="btn-edit-text-size-dec" title="Decrease Text Size (글자 작게)">A-</button>
+                <button type="button" class="float-tool-btn" id="btn-edit-text-size-dec" title="Decrease Text Size">A-</button>
                 <select id="edit-text-font-size" class="float-select" title="Text Size (pt)" style="height: 26px; border-color: transparent; background: transparent;">
                     <option value="8">8 pt</option>
                     <option value="9">9 pt</option>
@@ -1594,7 +1663,7 @@
                     <option value="60">60 pt</option>
                     <option value="72">72 pt</option>
                 </select>
-                <button type="button" class="float-tool-btn" id="btn-edit-text-size-inc" title="Increase Text Size (글자 크게)">A+</button>
+                <button type="button" class="float-tool-btn" id="btn-edit-text-size-inc" title="Increase Text Size">A+</button>
             </div>
         </div>
         <div class="float-sep"></div>
@@ -1691,8 +1760,9 @@
         </div>
     </div>
 
-    <!-- PDF-Lib for Client-side PDF editing, drawing, and embedding (deferred so initial PDF viewing is never blocked) -->
+    <!-- PDF-Lib & Fontkit for Client-side PDF editing, Unicode text embedding, and drawing (deferred so initial PDF viewing is never blocked) -->
     <script defer src="/lib/pdf-lib.min.js"></script>
+    <script defer src="/lib/fontkit.umd.min.js"></script>
 
     <!-- pdf.js 라이브러리를 로드합니다. 프로젝트의 버전에 맞게 수정할 수 있습니다. -->
     <script type="module">
@@ -3197,7 +3267,7 @@
                 if (nextBtn) nextBtn.disabled = true;
                 statusEl.classList.add('no-results');
                 if (inputEl) inputEl.classList.add('no-results');
-                statusEl.textContent = '결과 없음 (0/0)';
+                statusEl.textContent = 'No matches (0/0)';
             } else {
                 if (bar) bar.classList.remove('is-searching');
                 if (prevBtn) prevBtn.disabled = false;
@@ -3445,7 +3515,7 @@
                 } else {
                     const emptyEl = document.createElement('div');
                     emptyEl.className = 'search-empty-state';
-                    emptyEl.textContent = `🔍 "${trimmedQuery}" 에 대한 검색 결과가 없습니다.`;
+                    emptyEl.textContent = `🔍 No matches found for "${trimmedQuery}".`;
                     resultsContainer.appendChild(emptyEl);
                     resultsContainer.classList.add('has-results');
                     setSearchUiState('no-results');
@@ -3952,19 +4022,21 @@
 
         // Region Capture 모드 해제 함수 (상호 배타적 동작 지원)
         window.turnOffRegionCapture = () => {
-            if (isRegionCaptureMode) {
-                isRegionCaptureMode = false;
-                document.getElementById('capture-region').style.background = 'transparent';
-                viewerContainer.style.cursor = '';
-                regionBounds = null;
-                applyRegionBoxToAllPages();
-                document.querySelectorAll('.region-key-hint').forEach(el => el.remove());
-            }
+            isRegionCaptureMode = false;
+            isDrawingRegion = false;
+            activeRegionPage = null;
+            regionBounds = null;
+            const regionBtn = document.getElementById('capture-region');
+            if (regionBtn) regionBtn.style.background = 'transparent';
+            viewerContainer.style.cursor = '';
+            applyRegionBoxToAllPages();
+            document.querySelectorAll('.region-select-box').forEach(el => el.remove());
+            document.querySelectorAll('.region-key-hint').forEach(el => el.remove());
         };
 
         document.getElementById('capture-region').onclick = () => {
-            isRegionCaptureMode = !isRegionCaptureMode;
-            if (isRegionCaptureMode) {
+            if (!isRegionCaptureMode) {
+                isRegionCaptureMode = true;
                 // 다른 편집/주석/서명 모드 해제 (Capture Region이 On일 때는 Off 상태로 전환)
                 if (typeof window.turnOffAnnotate === 'function') window.turnOffAnnotate();
                 if (typeof window.turnOffEdit === 'function') window.turnOffEdit();
@@ -4230,6 +4302,10 @@
                 } else if (key === 'ArrowLeft' && pdfDoc && currentPage > 1) {
                     goToPage(Math.max(1, currentPage - step), true);
                 }
+            }
+            else if (key === 'Escape' && (isRegionCaptureMode || regionBounds)) {
+                e.preventDefault();
+                window.turnOffRegionCapture();
             }
             else if (key === ' ' && !e.ctrlKey) {
                 if (isRegionCaptureMode && regionBounds) {
@@ -6120,8 +6196,172 @@
                 });
             }
 
-            // WinAnsi 범위 밖 문자(한자, 한글, 일본어, 특수문자, 이모지 등)를 안전하게 PDF에 그리는 헬퍼
-            // ASCII 텍스트는 벡터 drawText 사용, 비-ASCII 또는 인코딩 실패 시 고해상도(4x) 투명 PNG로 렌더링 후 삽입
+            // 다국어(한국어/영어/독일어/유럽어/중국어/일본어) Windows 시스템 폰트 동적 탐색 및 캐시
+            const _systemFontBytesCache = new Map(); // fontPath -> Uint8Array | null
+            const _systemFontkitCache = new Map();   // fontPath -> fontkit Font | null
+            const _embeddedFontsByDoc = new WeakMap(); // pdfDocLib -> Map<fontPath, PDFFont>
+
+            function getTtcAwareFontkit() {
+                if (typeof window.fontkit === 'undefined' || !window.fontkit) return null;
+                return {
+                    create(buffer, postscriptName) {
+                        const res = window.fontkit.create(buffer, postscriptName);
+                        if (res && Array.isArray(res.fonts) && res.fonts.length > 0) {
+                            return res.fonts[0];
+                        }
+                        return res;
+                    }
+                };
+            }
+
+            function getCandidateFontPathsForText(text) {
+                const isWindows = navigator.userAgent.includes('Windows');
+                if (!isWindows) {
+                    return [
+                        '/System/Library/Fonts/AppleSDGothicNeo.ttc',
+                        '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
+                        '/System/Library/Fonts/Hiragino Sans GB.ttc',
+                        '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
+                        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+                    ];
+                }
+
+                const F = (name) => `C:\\Windows\\Fonts\\${name}`;
+                const koFonts = [F('malgun.ttf'), F('gulim.ttc'), F('batang.ttc'), F('malgunsl.ttf')];
+                const jaFonts = [F('YuGothM.ttc'), F('YuGothR.ttc'), F('meiryo.ttc'), F('msgothic.ttc')];
+                const zhCnFonts = [F('msyh.ttc'), F('simhei.ttf'), F('simsun.ttc')];
+                const zhTwFonts = [F('msjh.ttc'), F('mingliu.ttc')];
+                const latinFonts = [F('segoeui.ttf'), F('arial.ttf'), F('tahoma.ttf'), F('calibri.ttf')];
+
+                const hasHangul = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(text);
+                const hasKana = /[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF]/.test(text);
+                const hasHan = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF]/.test(text);
+                const lang = (navigator.language || '').toLowerCase();
+
+                let ordered;
+                if (hasHangul) {
+                    ordered = [...koFonts, ...zhCnFonts, ...jaFonts, ...zhTwFonts, ...latinFonts];
+                } else if (hasKana) {
+                    ordered = [...jaFonts, ...koFonts, ...zhCnFonts, ...zhTwFonts, ...latinFonts];
+                } else if (hasHan) {
+                    if (lang.startsWith('ja')) {
+                        ordered = [...jaFonts, ...zhCnFonts, ...zhTwFonts, ...koFonts, ...latinFonts];
+                    } else if (lang.includes('tw') || lang.includes('hk') || lang.includes('hant')) {
+                        ordered = [...zhTwFonts, ...zhCnFonts, ...jaFonts, ...koFonts, ...latinFonts];
+                    } else if (lang.startsWith('zh')) {
+                        ordered = [...zhCnFonts, ...zhTwFonts, ...jaFonts, ...koFonts, ...latinFonts];
+                    } else if (lang.startsWith('ko')) {
+                        ordered = [...koFonts, ...zhCnFonts, ...jaFonts, ...zhTwFonts, ...latinFonts];
+                    } else {
+                        ordered = [...zhCnFonts, ...koFonts, ...jaFonts, ...zhTwFonts, ...latinFonts];
+                    }
+                } else {
+                    // 영어/독일어(äöüß)/프랑스어/키릴/그리스어 등 유럽 및 일반 유니코드
+                    ordered = [...latinFonts, ...koFonts, ...zhCnFonts, ...jaFonts, ...zhTwFonts];
+                }
+                return Array.from(new Set(ordered));
+            }
+
+            async function loadSystemFontBytes(fontPath) {
+                if (_systemFontBytesCache.has(fontPath)) {
+                    return _systemFontBytesCache.get(fontPath);
+                }
+                const isWindows = navigator.userAgent.includes('Windows');
+                const protocolPrefix = isWindows ? 'http://pdf-data.localhost/' : 'pdf-data://localhost/';
+                try {
+                    const res = await fetch(protocolPrefix + encodeURIComponent(fontPath));
+                    if (res.ok) {
+                        const ab = await res.arrayBuffer();
+                        if (ab && ab.byteLength > 10000) {
+                            const u8 = new Uint8Array(ab);
+                            _systemFontBytesCache.set(fontPath, u8);
+                            return u8;
+                        }
+                    }
+                } catch (_) {}
+
+                const invoke = getTauriInvoke();
+                if (invoke) {
+                    try {
+                        const raw = await invoke('read_binary_file', { path: fontPath });
+                        if (raw && raw.length > 10000) {
+                            const u8 = new Uint8Array(raw);
+                            _systemFontBytesCache.set(fontPath, u8);
+                            return u8;
+                        }
+                    } catch (_) {}
+                }
+
+                _systemFontBytesCache.set(fontPath, null);
+                return null;
+            }
+
+            function fkFontSupportsAllChars(fkFont, text) {
+                if (!fkFont || typeof fkFont.hasGlyphForCodePoint !== 'function') return false;
+                for (const ch of text) {
+                    const cp = ch.codePointAt(0);
+                    if (cp !== undefined && !fkFont.hasGlyphForCodePoint(cp)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            async function findAndEmbedUnicodeFontForText(pdfDocLib, text) {
+                const ttcFontkit = getTtcAwareFontkit();
+                if (!ttcFontkit) return null;
+
+                let docFontMap = _embeddedFontsByDoc.get(pdfDocLib);
+                if (!docFontMap) {
+                    docFontMap = new Map();
+                    _embeddedFontsByDoc.set(pdfDocLib, docFontMap);
+                    pdfDocLib.registerFontkit(ttcFontkit);
+                }
+
+                const candidates = getCandidateFontPathsForText(text);
+                for (const fontPath of candidates) {
+                    // 이미 이 PDF 문서에 임베딩된 폰트면 글리프 지원 여부만 확인 후 즉시 재사용
+                    if (docFontMap.has(fontPath)) {
+                        const cachedEmbedded = docFontMap.get(fontPath);
+                        const fk = cachedEmbedded?.embedder?.font;
+                        if (cachedEmbedded && fkFontSupportsAllChars(fk, text)) {
+                            return cachedEmbedded;
+                        }
+                        continue;
+                    }
+
+                    const bytes = await loadSystemFontBytes(fontPath);
+                    if (!bytes) continue;
+
+                    // 임베딩 전 fontkit으로 빠르게 글리프 포함 여부 검사 (불필요한 폰트 임베딩 방지)
+                    let fkFont = _systemFontkitCache.get(fontPath);
+                    if (fkFont === undefined) {
+                        try {
+                            fkFont = ttcFontkit.create(bytes);
+                        } catch (_) {
+                            fkFont = null;
+                        }
+                        _systemFontkitCache.set(fontPath, fkFont);
+                    }
+                    if (!fkFont || !fkFontSupportsAllChars(fkFont, text)) {
+                        continue;
+                    }
+
+                    try {
+                        const embedded = await pdfDocLib.embedFont(bytes, { subset: true });
+                        docFontMap.set(fontPath, embedded);
+                        return embedded;
+                    } catch (e) {
+                        console.warn(`Failed to embed system font ${fontPath}:`, e);
+                        docFontMap.set(fontPath, null);
+                    }
+                }
+                return null;
+            }
+
+            // WinAnsi 범위 밖 문자(한자, 한글, 일본어, 중국어, 독일어/유럽어 등)도 검색 가능한 실제 PDF 벡터 텍스트로 저장하는 헬퍼
+            // 1순위: ASCII는 표준 drawText / 비-ASCII는 문자 스크립트와 OS 로케일에 맞는 시스템 폰트(.ttf/.ttc)를 동적 탐색해 서브셋 임베딩
+            // 2순위(폴백): 설치된 폰트에 글리프가 없는 컬러 이모지/희귀 문자 등에 한해 고해상도(4x) 투명 PNG로 삽입
             async function drawUnicodeSafePdfText(pdfDocLib, page, text, {
                 x,
                 topY,
@@ -6142,9 +6382,28 @@
                         });
                         return;
                     } catch (_) {
-                        // WinAnsi 인코딩 예외 시 PNG 폴백으로 진행
+                        // WinAnsi 인코딩 예외 시 유니코드 폰트/PNG 폴백으로 진행
                     }
                 }
+
+                // 1. 입력 문자에 맞는 시스템 폰트(.ttf / .ttc)를 동적 선택하여 실제 PDF 텍스트 저장 (Ctrl+F 검색/복사 가능)
+                const unicodeFont = await findAndEmbedUnicodeFontForText(pdfDocLib, text);
+                if (unicodeFont) {
+                    try {
+                        page.drawText(text, {
+                            x,
+                            y: topY - size * 0.85,
+                            size,
+                            font: unicodeFont,
+                            color,
+                        });
+                        return;
+                    } catch (e) {
+                        console.warn('Unicode drawText failed, falling back to PNG:', e);
+                    }
+                }
+
+                // 2. 폴백: 폰트에 없는 이모지/희귀 문자만 고해상도(4x) 투명 PNG로 삽입
 
                 const measureCanvas = document.createElement('canvas');
                 const mCtx = measureCanvas.getContext('2d');
@@ -6568,18 +6827,42 @@
                                     height: targetH,
                                     color: PDFLib.rgb(1, 0.94, 0.54) // #fef08a
                                 });
-                                // 텍스트 (한글/한자 등 유니코드 지원)
-                                const lines = textVal.split('\n');
+                                // 텍스트 (한글/한자 등 유니코드 지원 + 리사이즈된 배경 폭에 맞춰 자동 줄바꿈)
+                                const wrapCanvas = document.createElement('canvas');
+                                const wrapCtx = wrapCanvas.getContext('2d');
+                                wrapCtx.font = '10px sans-serif';
+                                const maxTextW = Math.max(24, targetW - 12);
+                                const wrappedLines = [];
+                                for (const rawLine of textVal.split('\n')) {
+                                    if (!rawLine) {
+                                        wrappedLines.push('');
+                                        continue;
+                                    }
+                                    let current = '';
+                                    for (const ch of rawLine) {
+                                        const test = current + ch;
+                                        if (current && wrapCtx.measureText(test).width > maxTextW) {
+                                            wrappedLines.push(current);
+                                            current = ch;
+                                        } else {
+                                            current = test;
+                                        }
+                                    }
+                                    if (current) wrappedLines.push(current);
+                                }
+
                                 let lineTopY = targetY + targetH - 6;
-                                for (const line of lines) {
+                                for (const line of wrappedLines) {
                                     if (lineTopY - 10 < targetY + 4) break;
-                                    await drawUnicodeSafePdfText(pdfDocLib, page, line.substring(0, 32), {
-                                        x: targetX + 6,
-                                        topY: lineTopY,
-                                        size: 10,
-                                        color: PDFLib.rgb(0.44, 0.25, 0.07),
-                                        colorHex: '#704012'
-                                    });
+                                    if (line) {
+                                        await drawUnicodeSafePdfText(pdfDocLib, page, line, {
+                                            x: targetX + 6,
+                                            topY: lineTopY,
+                                            size: 10,
+                                            color: PDFLib.rgb(0.44, 0.25, 0.07),
+                                            colorHex: '#704012'
+                                        });
+                                    }
                                     lineTopY -= 12;
                                 }
                             }
@@ -6796,21 +7079,35 @@
                 });
             }
 
-            // 스티커 노트 드래그 상태 관리
+            // 스티커 노트 드래그 / 리사이즈 상태 관리
             let activeDraggingNote = null;
             let noteDragStartX = 0, noteDragStartY = 0;
             let noteInitLeft = 0, noteInitTop = 0;
+            let activeResizingNote = null;
+            let noteResizeStartX = 0, noteResizeStartY = 0;
+            let noteInitWidth = 0, noteInitHeight = 0;
 
             window.addEventListener('mousemove', (e) => {
+                if (activeResizingNote) {
+                    const dw = e.clientX - noteResizeStartX;
+                    const dh = e.clientY - noteResizeStartY;
+                    activeResizingNote.style.width = `${Math.max(60, noteInitWidth + dw)}px`;
+                    activeResizingNote.style.height = `${Math.max(36, noteInitHeight + dh)}px`;
+                    return;
+                }
                 if (!activeDraggingNote) return;
                 const dx = e.clientX - noteDragStartX;
                 const dy = e.clientY - noteDragStartY;
                 activeDraggingNote.style.left = `${Math.max(0, noteInitLeft + dx)}px`;
-                activeDraggingNote.style.top = `${Math.max(0, noteInitTop + dy)}px`;
+                activeDraggingNote.style.top = `${Math.max(20, noteInitTop + dy)}px`;
             });
 
             window.addEventListener('mouseup', () => {
+                if (activeDraggingNote) {
+                    activeDraggingNote.classList.remove('dragging');
+                }
                 activeDraggingNote = null;
+                activeResizingNote = null;
             });
 
             function createStickyNote(pageEl, x, y) {
@@ -6818,28 +7115,65 @@
                 note.className = 'annot-sticky-note';
                 note.style.position = 'absolute';
                 note.style.left = `${Math.max(10, x - 20)}px`;
-                note.style.top = `${Math.max(10, y - 20)}px`;
+                note.style.top = `${Math.max(24, y - 20)}px`;
                 note.style.width = '180px';
-                note.style.minHeight = '100px';
+                note.style.height = '100px';
+                note.style.minWidth = '60px';
+                note.style.minHeight = '36px';
                 note.style.background = '#fef08a';
                 note.style.border = 'none';
                 note.style.borderRadius = '0px';
                 note.style.boxShadow = 'none';
-                note.style.zIndex = '50';
+                note.style.zIndex = '52';
                 note.style.display = 'flex';
                 note.style.flexDirection = 'column';
-                note.style.overflow = 'hidden';
+                note.style.overflow = 'visible';
 
-                // 메모 텍스트에어리어 (저장 시 PDF에 그려지는 실제 모양과 동일하게 구성)
+                // 상단 전용 드래그 이동 바 (입력 영역과 완전히 분리, PDF 저장 영역에는 포함되지 않음)
+                const dragBar = document.createElement('div');
+                dragBar.className = 'note-drag-bar';
+                dragBar.title = 'Drag to move note';
+
+                const dragLabel = document.createElement('span');
+                dragLabel.textContent = '⠿ Move';
+                dragBar.appendChild(dragLabel);
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'note-del-btn';
+                delBtn.title = 'Delete note';
+                delBtn.textContent = '✕';
+                delBtn.addEventListener('mousedown', (e) => e.stopPropagation());
+                delBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    note.remove();
+                });
+                dragBar.appendChild(delBtn);
+
+                dragBar.addEventListener('mousedown', (e) => {
+                    if (e.button !== 0 || isPanMode || isPanning) return;
+                    e.stopPropagation();
+                    e.preventDefault();
+                    activeDraggingNote = note;
+                    note.classList.add('dragging');
+                    noteDragStartX = e.clientX;
+                    noteDragStartY = e.clientY;
+                    noteInitLeft = note.offsetLeft;
+                    noteInitTop = note.offsetTop;
+                });
+
+                // 메모 텍스트에어리어 (100% 글자 입력/선택 전용)
                 const textarea = document.createElement('textarea');
                 textarea.placeholder = 'Type note...';
                 textarea.style.flex = '1';
                 textarea.style.width = '100%';
-                textarea.style.minHeight = '100px';
+                textarea.style.height = '100%';
+                textarea.style.minHeight = '0';
                 textarea.style.background = 'transparent';
                 textarea.style.border = 'none';
                 textarea.style.outline = 'none';
                 textarea.style.resize = 'none';
+                textarea.style.overflow = 'auto';
                 textarea.style.fontFamily = 'sans-serif';
                 textarea.style.fontSize = '12.5px';
                 textarea.style.lineHeight = '1.35';
@@ -6848,37 +7182,46 @@
                 textarea.style.boxSizing = 'border-box';
                 textarea.style.cursor = 'text';
 
-                // 빈 메모일 경우 포커스 해제 시 자동 제거
+                // 우하단 배경 사이즈 조절 리사이즈 핸들
+                const resizeHandle = document.createElement('div');
+                resizeHandle.className = 'resize-handle';
+                resizeHandle.title = 'Drag to resize note background';
+                resizeHandle.addEventListener('mousedown', (e) => {
+                    if (e.button !== 0 || isPanMode || isPanning) return;
+                    e.stopPropagation();
+                    e.preventDefault();
+                    activeResizingNote = note;
+                    noteResizeStartX = e.clientX;
+                    noteResizeStartY = e.clientY;
+                    noteInitWidth = note.offsetWidth;
+                    noteInitHeight = note.offsetHeight;
+                });
+
+                // 빈 메모일 경우 포커스 해제 시 자동 제거 (이동/리사이즈 중에는 유지)
                 textarea.addEventListener('blur', () => {
+                    if (window.__isPreservingOverlays || activeResizingNote === note || activeDraggingNote === note) return;
                     if (!textarea.value.trim()) {
                         note.remove();
                     }
                 });
 
-                // 지우개 모드에서는 클릭 시 메모 삭제, 그 외에는 드래그 이동 지원
+                // 본문 영역은 지우개 모드에서만 삭제, 그 외에는 순수 텍스트 입력/선택 전용
                 note.addEventListener('mousedown', (e) => {
                     if (e.button !== 0 || isPanMode || isPanning) return;
+                    if (e.target === resizeHandle || dragBar.contains(e.target)) return;
                     e.stopPropagation();
                     if (isAnnotActive && annotMode === 'eraser') {
                         note.remove();
                         e.preventDefault();
                         return;
                     }
-                    // Alt 키 또는 테두리 가장자리 드래그 시 위치 이동
-                    const r = note.getBoundingClientRect();
-                    const isEdge = (e.clientY - r.top < 10 || r.bottom - e.clientY < 8 || e.clientX - r.left < 8 || r.right - e.clientX < 8);
-                    if (isEdge || e.altKey || document.activeElement !== textarea) {
-                        activeDraggingNote = note;
-                        noteDragStartX = e.clientX;
-                        noteDragStartY = e.clientY;
-                        noteInitLeft = note.offsetLeft;
-                        noteInitTop = note.offsetTop;
-                    }
                 });
 
                 textarea.addEventListener('click', (e) => e.stopPropagation());
 
+                note.appendChild(dragBar);
                 note.appendChild(textarea);
+                note.appendChild(resizeHandle);
                 pageEl.appendChild(note);
 
                 setTimeout(() => textarea.focus(), 60);
@@ -7608,7 +7951,7 @@
                 // 우하단 리사이즈 핸들 (드래그로 글자 크기 조절)
                 const resizeHandle = document.createElement('div');
                 resizeHandle.className = 'resize-handle';
-                resizeHandle.title = 'Drag to resize text size (드래그하여 글자 크기 조절)';
+                resizeHandle.title = 'Drag to resize text size';
 
                 let isResizingText = false;
                 let rStartX = 0, rStartY = 0, startFontSizePt = initSizePt;
@@ -7675,11 +8018,7 @@
                 setTimeout(() => input.focus(), 40);
             }
 
-            // === Header Buttons: Capture & Dynamic Save ===
-            document.getElementById('btn-header-capture')?.addEventListener('click', () => {
-                const regionBtn = document.getElementById('capture-region');
-                if (regionBtn) regionBtn.click();
-            });
+            // === Header Button: Dynamic Save ===
 
             function getPendingPdfChangesState() {
                 const hasWhiteout = document.querySelectorAll('.edit-whiteout-box').length > 0;

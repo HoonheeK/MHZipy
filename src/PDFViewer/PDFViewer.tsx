@@ -75,9 +75,9 @@ export const openPdfPrintDialog = async (
       console.error('Print dialog window creation error:', e);
     });
   } catch (error) {
-    console.error('인쇄 다이얼로그를 열 수 없습니다:', error);
-    await message(`인쇄 다이얼로그를 열 수 없습니다: ${String(error)}`, {
-      title: '인쇄 오류',
+    console.error('Failed to open print dialog:', error);
+    await message(`Failed to open print dialog: ${String(error)}`, {
+      title: 'Print Error',
       kind: 'error',
     });
   }
@@ -159,9 +159,9 @@ export const openPdfInWindow = async (file: PdfFile) => {
 
     console.log(`PDF 뷰어 윈도우 시작됨: ${file.name}`);
   } catch (error) {
-    console.error('PDF 파일을 열 수 없습니다:', error);
-    await message(`PDF 파일을 열 수 없습니다: ${String(error)}`, {
-      title: '오류',
+    console.error('Failed to open PDF file:', error);
+    await message(`Failed to open PDF file: ${String(error)}`, {
+      title: 'Error',
       kind: 'error'
     });
   }

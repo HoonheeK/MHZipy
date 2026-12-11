@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.0.8",
+    "date": "2026-12-11",
+    "notes": {
+      "ko": [
+        "PDF Merge 기능 추가"
+      ],
+      "en": [
+        "Added PDF Merge function"
+      ],
+      "ja": [
+        "PDF Merge機能の追加"
+      ]
+    }
+  },
+  {
     "version": "1.0.7",
     "date": "2026-12-09",
     "notes": {

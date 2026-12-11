@@ -9,6 +9,7 @@ import ErrorDialog from './ErrorDialog';
 import { basename, dirname, join } from '@tauri-apps/api/path';
 import { checkPathPermission } from '../command/fileOperations';
 import { openPdfInWindow } from '../PDFViewer/PDFViewer';
+import { PdfMergeDialog } from '../PDFViewer/PdfMergeDialog';
 import { openMarkdownInWindow } from '../MarkdownEditor/openMarkdownInWindow';
 import { openImageInWindow } from '../ImageViewer/openImageInWindow';
 import { openVideoInWindow } from '../VideoPlayer/openVideoInWindow';
@@ -186,6 +187,7 @@ const FileList = memo(function FileList({
   const [oneDriveMenuPos, setOneDriveMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const oneDriveSubmenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [openingFiles, setOpeningFiles] = useState<Set<string>>(new Set());
+  const [pdfMergePaths, setPdfMergePaths] = useState<string[] | null>(null);
   
   const lastCtrlATimeRef = useRef<number>(0);
 
@@ -2732,6 +2734,28 @@ const FileList = memo(function FileList({
                   <span>{t('contextMenu.addToQuickAccess', { defaultValue: 'Add to Quick Access' })}</span>
                 </div>
               )}
+              {selectedFiles.size >= 2 && Array.from(selectedFiles).every(p => {
+                const fileData = sortedFiles.find(f => f.path === p) || filesOverride?.find(f => f.path === p);
+                return !fileData?.isDirectory && p.toLowerCase().endsWith('.pdf');
+              }) && (
+                <div
+                  className="context-menu-item"
+                  onClick={async () => {
+                    const selectedSet = selectedFiles;
+                    const displaySource = filesOverride ?? sortedFiles;
+                    const orderedPaths = displaySource
+                      .filter(f => selectedSet.has(f.path) && !f.isDirectory && f.path.toLowerCase().endsWith('.pdf'))
+                      .map(f => f.path);
+                    const finalPaths = orderedPaths.length > 0 ? orderedPaths : Array.from(selectedSet);
+                    setContextMenu(null);
+                    if (!(await ensureFilesExist(finalPaths))) return;
+                    setPdfMergePaths(finalPaths);
+                  }}
+                  style={{ padding: '2px 10px' }}
+                >
+                  <span>📑 {t('contextMenu.mergePdfs', { defaultValue: 'Merge PDFs...' })}</span>
+                </div>
+              )}
               {selectedFiles.size === 1 && Array.from(selectedFiles)[0].toLowerCase().endsWith('.zip') && (
                 <div className={`context-menu-item ${!canExtractHere ? 'disabled' : ''}`} onClick={canExtractHere ? performExtract : undefined} style={{ padding: '2px 10px' }}>
                   <span>{t('contextMenu.extractHere')}</span> <span className="shortcut">Alt+E</span>
@@ -3515,6 +3539,17 @@ const FileList = memo(function FileList({
         </div>,
         document.body
       )}
+      <PdfMergeDialog
+        isOpen={pdfMergePaths !== null}
+        initialPaths={pdfMergePaths || []}
+        defaultDir={path && path !== 'My PC' ? path : ''}
+        onClose={() => setPdfMergePaths(null)}
+        onMerged={(outPath) => {
+          setVersion(v => v + 1);
+          if (onRefresh) onRefresh();
+          showMessage('PDF Merge Complete', `Merged PDF saved to:\n${outPath}`);
+        }}
+      />
       <ErrorDialog
         open={errorDialogOpen}
         title={errorDialogTitle}
