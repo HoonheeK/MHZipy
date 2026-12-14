@@ -2734,6 +2734,43 @@ const FileList = memo(function FileList({
                   <span>{t('contextMenu.addToQuickAccess', { defaultValue: 'Add to Quick Access' })}</span>
                 </div>
               )}
+              {selectedFiles.size === 1 && (() => {
+                const firstPath = Array.from(selectedFiles)[0];
+                const fileData = sortedFiles.find(f => f.path === firstPath) || filesOverride?.find(f => f.path === firstPath);
+                if (fileData?.isDirectory) return null;
+                const fileName = fileData ? fileData.name : (firstPath.split(/[/\\]/).pop() || 'file');
+                if (firstPath.toLowerCase().endsWith('.pdf')) {
+                  return (
+                    <div
+                      className="context-menu-item"
+                      onClick={async () => {
+                        setContextMenu(null);
+                        if (!(await ensureFilesExist([firstPath]))) return;
+                        await openPdfInWindow({ path: firstPath, name: fileName }, { forceNewWindow: true });
+                      }}
+                      style={{ padding: '2px 10px' }}
+                    >
+                      <span>🪟 Open PDF in New Window</span>
+                    </div>
+                  );
+                }
+                if (isMarkdownOrText(fileName)) {
+                  return (
+                    <div
+                      className="context-menu-item"
+                      onClick={async () => {
+                        setContextMenu(null);
+                        if (!(await ensureFilesExist([firstPath]))) return;
+                        await openMarkdownInWindow({ path: firstPath, name: fileName }, { forceNewWindow: true });
+                      }}
+                      style={{ padding: '2px 10px' }}
+                    >
+                      <span>📝 Open in New Editor Window</span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
               {selectedFiles.size >= 2 && Array.from(selectedFiles).every(p => {
                 const fileData = sortedFiles.find(f => f.path === p) || filesOverride?.find(f => f.path === p);
                 return !fileData?.isDirectory && p.toLowerCase().endsWith('.pdf');

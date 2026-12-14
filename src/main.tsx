@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import "./i18n";
 
 const App = lazy(() => import("./App"));
-const MarkdownEditor = lazy(() => import("./MarkdownEditor/MarkdownEditor"));
+const MarkdownEditorHost = lazy(() => import("./MarkdownEditor/MarkdownEditorHost"));
 const ImageViewer = lazy(() => import("./ImageViewer/ImageViewer"));
 const VideoPlayer = lazy(() => import("./VideoPlayer/VideoPlayer"));
 const PowerShellManager = lazy(() => import("./PowerShellManager/PowerShellManager"));
@@ -25,7 +25,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <Suspense fallback={null}>
       {isMarkdownEditor ? (
-        <MarkdownEditor initialFilePath={filePath} />
+        <MarkdownEditorHost initialFilePath={filePath} />
       ) : isImageViewer ? (
         <ImageViewer initialFilePath={filePath} />
       ) : isVideoPlayer ? (

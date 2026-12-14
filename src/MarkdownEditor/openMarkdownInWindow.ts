@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { message } from '@tauri-apps/plugin-dialog';
@@ -9,27 +10,48 @@ export interface MarkdownFileTarget {
 }
 
 /**
- * MD 및 Text 파일을 별도의 독립 윈도우로 실행합니다.
- * decorations: false로 생성하여 커스텀 타이틀바 및 윈도우 컨트롤(최소화, 최대화, 닫기)을 사용합니다.
+ * Open a Markdown or Text file in the Markdown Editor window.
+ * By default reuses the active Markdown Editor window (multi-file Combobox).
+ * Pass `{ forceNewWindow: true }` to open in a separate dedicated window.
  */
-export const openMarkdownInWindow = async (file: MarkdownFileTarget) => {
-  // 경로 기반 고유 윈도우 라벨 (영문/숫자/-/_ 만 허용)
-  const sanitizedPath = file.path.replace(/[^a-zA-Z0-9-_]/g, '_');
-  const windowLabel = `md-editor-${sanitizedPath}`;
+export const openMarkdownInWindow = async (
+  file: MarkdownFileTarget,
+  options?: { forceNewWindow?: boolean }
+) => {
+  const forceNewWindow = Boolean(options?.forceNewWindow);
 
-  try {
-    const existingWin = await WebviewWindow.getByLabel(windowLabel);
-    if (existingWin) {
-      await existingWin.unminimize();
-      await existingWin.setFocus();
+  if (file.path) {
+    try {
+      await invoke('open_markdown_editor_window', {
+        filePath: file.path,
+        title: file.name,
+        forceNewWindow,
+      });
       return;
+    } catch (err) {
+      console.warn('invoke open_markdown_editor_window fallback to WebviewWindow:', err);
     }
-  } catch (e) {
-    // 윈도우가 아직 존재하지 않음
+  }
+
+  const sanitizedPath = file.path.replace(/[^a-zA-Z0-9-_]/g, '_');
+  const windowLabel = forceNewWindow
+    ? `md-editor-${Date.now()}-${sanitizedPath.slice(-16)}`
+    : `md-editor-${sanitizedPath}`;
+
+  if (!forceNewWindow) {
+    try {
+      const existingWin = await WebviewWindow.getByLabel(windowLabel);
+      if (existingWin) {
+        await existingWin.unminimize();
+        await existingWin.setFocus();
+        return;
+      }
+    } catch {
+      // window does not exist yet
+    }
   }
 
   try {
-    // 현재 창 위치를 기준으로 약간 오프셋된 위치에 새 창을 띄움
     let posX: number | undefined;
     let posY: number | undefined;
     try {
@@ -38,7 +60,7 @@ export const openMarkdownInWindow = async (file: MarkdownFileTarget) => {
       posX = Math.max(0, position.x + 40);
       posY = Math.max(0, position.y + 40);
     } catch (e) {
-      console.warn('현재 창 위치를 가져올 수 없습니다:', e);
+      console.warn('Failed to get current window position:', e);
     }
 
     const currentLang = i18n.language || 'en';
@@ -50,19 +72,17 @@ export const openMarkdownInWindow = async (file: MarkdownFileTarget) => {
       minWidth: 600,
       minHeight: 450,
       decorations: false,
-      ...(posX !== undefined && posY !== undefined ? { x: posX, y: posY } : {})
+      ...(posX !== undefined && posY !== undefined ? { x: posX, y: posY } : {}),
     });
 
     webview.once('tauri://error', (e) => {
       console.error('Markdown Editor Window creation error:', e);
     });
-
-    console.log(`Markdown Editor 윈도우 시작됨: ${file.name} (${file.path})`);
   } catch (error) {
-    console.error('마크다운 편집기를 열 수 없습니다:', error);
-    await message(`마크다운 편집기를 열 수 없습니다: ${String(error)}`, {
-      title: '오류',
-      kind: 'error'
+    console.error('Failed to open Markdown Editor:', error);
+    await message(`Failed to open Markdown Editor: ${String(error)}`, {
+      title: 'Error',
+      kind: 'error',
     });
   }
 };

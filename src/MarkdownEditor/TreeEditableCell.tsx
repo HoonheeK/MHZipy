@@ -223,6 +223,163 @@ export const getSlashQueryAtCaret = (element: HTMLElement): { isSlashActive: boo
 };
 
 // Focus a specific block by ID and set caret position
+// Collect visual line rects of a block/cell without diving into non-editable atoms
+const getBlockVisualLineRects = (el: HTMLElement): DOMRect[] => {
+  const rects: DOMRect[] = [];
+  const collect = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!node.nodeValue || node.nodeValue.replace(/[\u200B-\u200D\uFEFF]/g, '') === '') return;
+      const r = document.createRange();
+      r.selectNodeContents(node);
+      for (const rect of Array.from(r.getClientRects())) {
+        if (rect.height > 0) rects.push(rect);
+      }
+      return;
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const elem = node as HTMLElement;
+      if (elem.getAttribute('contenteditable') === 'false' || elem.tagName === 'IMG' || elem.tagName === 'BR') {
+        const rect = elem.getBoundingClientRect();
+        if (rect.height > 0) rects.push(rect);
+        return;
+      }
+      for (let i = 0; i < elem.childNodes.length; i++) {
+        collect(elem.childNodes[i]);
+      }
+    }
+  };
+  collect(el);
+  return rects;
+};
+
+const getCaretVisualRect = (range: Range): DOMRect | null => {
+  const clientRects = range.getClientRects();
+  if (clientRects.length > 0 && clientRects[0].height > 0) {
+    return clientRects[0];
+  }
+  const bounding = range.getBoundingClientRect();
+  if (bounding.height > 0 || bounding.top !== 0 || bounding.bottom !== 0) {
+    return bounding;
+  }
+  const { startContainer, startOffset } = range;
+  try {
+    if (startContainer.nodeType === Node.TEXT_NODE) {
+      const len = startContainer.nodeValue?.length ?? 0;
+      if (len > 0) {
+        const probe = document.createRange();
+        if (startOffset < len) {
+          probe.setStart(startContainer, startOffset);
+          probe.setEnd(startContainer, startOffset + 1);
+        } else {
+          probe.setStart(startContainer, Math.max(0, startOffset - 1));
+          probe.setEnd(startContainer, startOffset);
+        }
+        const probeRects = probe.getClientRects();
+        if (probeRects.length > 0 && probeRects[0].height > 0) return probeRects[0];
+      }
+    } else if (startContainer.nodeType === Node.ELEMENT_NODE) {
+      const elem = startContainer as HTMLElement;
+      const candidate = elem.childNodes[startOffset] || elem.childNodes[startOffset - 1];
+      if (candidate) {
+        if (candidate.nodeType === Node.ELEMENT_NODE) {
+          const r = (candidate as HTMLElement).getBoundingClientRect();
+          if (r.height > 0) return r;
+        } else if (candidate.nodeType === Node.TEXT_NODE && (candidate.nodeValue?.length ?? 0) > 0) {
+          const probe = document.createRange();
+          const len = candidate.nodeValue!.length;
+          if (candidate === elem.childNodes[startOffset]) {
+            probe.setStart(candidate, 0);
+            probe.setEnd(candidate, 1);
+          } else {
+            probe.setStart(candidate, len - 1);
+            probe.setEnd(candidate, len);
+          }
+          const probeRects = probe.getClientRects();
+          if (probeRects.length > 0 && probeRects[0].height > 0) return probeRects[0];
+        }
+      }
+    }
+  } catch {
+    // ignore invalid probe range
+  }
+  return null;
+};
+
+const isCaretOnFirstVisualLine = (el: HTMLElement, range: Range): { isFirst: boolean; caretRect: DOMRect | null } => {
+  const caretRect = getCaretVisualRect(range);
+  if (!caretRect) return { isFirst: true, caretRect: null };
+  const lineRects = getBlockVisualLineRects(el);
+  if (lineRects.length === 0) return { isFirst: true, caretRect };
+  const hasLineAbove = lineRects.some(r => r.bottom <= caretRect.top + 2);
+  return { isFirst: !hasLineAbove, caretRect };
+};
+
+const isCaretOnLastVisualLine = (el: HTMLElement, range: Range): { isLast: boolean; caretRect: DOMRect | null } => {
+  const caretRect = getCaretVisualRect(range);
+  if (!caretRect) return { isLast: true, caretRect: null };
+  const lineRects = getBlockVisualLineRects(el);
+  if (lineRects.length === 0) return { isLast: true, caretRect };
+  const hasLineBelow = lineRects.some(r => r.top >= caretRect.bottom - 2);
+  return { isLast: !hasLineBelow, caretRect };
+};
+
+const placeCaretAtVisualEdge = (el: HTMLElement, edge: 'top' | 'bottom', preferredX: number): boolean => {
+  const lineRects = getBlockVisualLineRects(el);
+  if (lineRects.length === 0) return false;
+
+  const targetRect = edge === 'top'
+    ? lineRects.reduce((best, r) => (r.top < best.top ? r : best), lineRects[0])
+    : lineRects.reduce((best, r) => (r.bottom > best.bottom ? r : best), lineRects[0]);
+
+  const edgeLineRects = lineRects.filter(r =>
+    edge === 'top'
+      ? r.top <= targetRect.bottom - 2
+      : r.bottom >= targetRect.top + 2
+  );
+  const elRect = el.getBoundingClientRect();
+  const lineLeft = edgeLineRects.length > 0 ? Math.min(...edgeLineRects.map(r => r.left)) : elRect.left;
+  const lineRight = edgeLineRects.length > 0 ? Math.max(...edgeLineRects.map(r => r.right)) : elRect.right;
+  const clampedX = preferredX >= lineRight
+    ? Math.min(elRect.right - 1, lineRight + 1)
+    : Math.max(lineLeft, preferredX);
+  const targetY = (targetRect.top + targetRect.bottom) / 2;
+
+  const doc = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  if (typeof doc.caretRangeFromPoint === 'function') {
+    const range = doc.caretRangeFromPoint(clampedX, targetY);
+    if (range && el.contains(range.startContainer)) {
+      range.collapse(true);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const focusBlockAtVisualEdge = (blockId: string, edge: 'top' | 'bottom', preferredX?: number) => {
+  setTimeout(() => {
+    const el = document.getElementById(`edit-${blockId}`);
+    if (!el) return;
+    el.focus();
+    if (typeof preferredX === 'number' && placeCaretAtVisualEdge(el, edge, preferredX)) {
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(edge === 'top');
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }, 0);
+};
+
 const focusBlock = (blockId: string, caretOffset: number = 0) => {
   setTimeout(() => {
     const el = document.getElementById(`edit-${blockId}`);
@@ -1328,10 +1485,49 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
   const lastAltArrowRef = useRef<{ key: 'ArrowLeft' | 'ArrowRight'; time: number; type: BlockType; blockId: string } | null>(null);
   const lastCtrlATimeRef = useRef<number>(0);
   const [gripMenuState, setGripMenuState] = useState<{ x: number; y: number; blockId: string } | null>(null);
+  const gripMenuRef = useRef<HTMLDivElement | null>(null);
   const [slashMenuState, setSlashMenuState] = useState<SlashMenuState | null>(null);
   const [menuPlacement, setMenuPlacement] = useState<'bottom' | 'top'>('bottom');
   const [colorNav, setColorNav] = useState<{ col: 'text' | 'bg'; row: number }>({ col: 'text', row: 0 });
   const [contextMenuState, setContextMenuState] = useState<{ x: number; y: number; blockId: string } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Clamp Grip & Block context menus within the viewport (rendered via Portal so CSS zoom never offsets coordinates)
+  useLayoutEffect(() => {
+    if (!gripMenuState || !gripMenuRef.current) return;
+    const el = gripMenuRef.current;
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    let left = gripMenuState.x;
+    let top = gripMenuState.y;
+    if (left + rect.width + margin > window.innerWidth) {
+      left = Math.max(margin, window.innerWidth - rect.width - margin);
+    }
+    if (top + rect.height + margin > window.innerHeight) {
+      const flippedTop = gripMenuState.y - rect.height;
+      top = flippedTop >= margin ? flippedTop : Math.max(margin, window.innerHeight - rect.height - margin);
+    }
+    el.style.left = `${Math.max(margin, left)}px`;
+    el.style.top = `${Math.max(margin, top)}px`;
+  }, [gripMenuState]);
+
+  useLayoutEffect(() => {
+    if (!contextMenuState || !contextMenuRef.current) return;
+    const el = contextMenuRef.current;
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    let left = contextMenuState.x;
+    let top = contextMenuState.y;
+    if (left + rect.width + margin > window.innerWidth) {
+      left = Math.max(margin, window.innerWidth - rect.width - margin);
+    }
+    if (top + rect.height + margin > window.innerHeight) {
+      const flippedTop = contextMenuState.y - rect.height;
+      top = flippedTop >= margin ? flippedTop : Math.max(margin, window.innerHeight - rect.height - margin);
+    }
+    el.style.left = `${Math.max(margin, left)}px`;
+    el.style.top = `${Math.max(margin, top)}px`;
+  }, [contextMenuState]);
   const [tableMenuState, setTableMenuState] = useState<TableMenuState | null>(null);
   const [linkMenuState, setLinkMenuState] = useState<{
     href: string;
@@ -2308,6 +2504,46 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
     };
   }, [selectedImageInfo]);
 
+  // Remove ONLY the exact '/' + query typed to open the slash menu (never eat subsequent words/characters!)
+  const stripSlashQueryFromBlock = useCallback((blockId: string, fallbackHtml: string, query: string): string => {
+    const token = '/' + (query || '');
+    const el = document.getElementById(`edit-${blockId}`);
+    if (el) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        const range = sel.getRangeAt(0);
+        if (range.startContainer.nodeType === Node.TEXT_NODE) {
+          const textNode = range.startContainer as Text;
+          const val = textNode.nodeValue || '';
+          const before = val.slice(0, range.startOffset);
+          if (before.endsWith(token)) {
+            textNode.nodeValue = before.slice(0, before.length - token.length) + val.slice(range.startOffset);
+            return stripSearchHighlightMarks(el.innerHTML).replace(/\u200B/g, '');
+          }
+        }
+      }
+      // Fallback: remove only the exact '/' + query literal from the first matching text node
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const textNode = node as Text;
+        const val = textNode.nodeValue || '';
+        const pos = val.lastIndexOf(token);
+        if (pos !== -1) {
+          textNode.nodeValue = val.slice(0, pos) + val.slice(pos + token.length);
+          return stripSearchHighlightMarks(el.innerHTML).replace(/\u200B/g, '');
+        }
+      }
+    }
+
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return fallbackHtml
+      .replace(new RegExp(`${escaped}$`), '')
+      .replace(new RegExp(`^${escaped}`), '')
+      .replace(new RegExp(`>${escaped}<`), '><')
+      .replace(/\u200B/g, '');
+  }, []);
+
   // Execute a slash command to convert block type
   const executeSlashCommand = useCallback((cmd: SlashCommand, blockId: string) => {
     const currentBlocks = blocksRef.current;
@@ -2315,14 +2551,9 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
     if (idx === -1) return;
     const block = currentBlocks[idx];
 
-    // Remove the slash and slash query text cleanly from content
-    let cleanHtml = block.html
-      .replace(/\/([a-zA-Z0-9_\-]*)$/g, '')
-      .replace(/^\/([a-zA-Z0-9_\-]*)/g, '')
-      .replace(/>\/([a-zA-Z0-9_\-]*)<\//g, '></')
-      .replace(/\u200B/g, '')
-      .trim();
-    if (!cleanHtml && cmd.defaultHtml) {
+    const activeQuery = slashMenuState?.blockId === blockId ? (slashMenuState.filterText || '') : '';
+    let cleanHtml = stripSlashQueryFromBlock(blockId, block.html, activeQuery);
+    if (!cleanHtml.trim() && cmd.defaultHtml) {
       cleanHtml = cmd.defaultHtml;
     }
 
@@ -2338,8 +2569,8 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
 
     setSlashMenuState(null);
     onUpdateBlocks(newBlocks);
-    focusBlock(block.id, cleanHtml.length);
-  }, [onUpdateBlocks]);
+    focusBlock(block.id, cleanHtml.trim() ? -1 : 0);
+  }, [onUpdateBlocks, slashMenuState, stripSlashQueryFromBlock]);
 
   // Toggle checkbox state
   const handleToggleCheckbox = useCallback((blockId: string) => {
@@ -2616,24 +2847,45 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
         return;
       }
 
-      // --- Subview: Turn into (Compact list navigation with Arrows, Enter, or 1/2/3/P/Q/L/V/K/D/M) ---
+      // --- Subview: Turn into (Compact 4-column grid navigation with Arrows, Enter, or 1~6/P/Q/L/O/V/K/D/T) ---
       if (slashMenuState.view === 'turnInto' && !slashMenuState.filterText) {
+        const COLS = 4;
+        const total = TURN_INTO_ITEMS.length;
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlashMenuState(s => s ? { ...s, selectedIndex: (s.selectedIndex + 1) % total } : null);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlashMenuState(s => s ? { ...s, selectedIndex: (s.selectedIndex - 1 + total) % total } : null);
+          return;
+        }
         if (e.key === 'ArrowDown') {
           e.preventDefault();
           e.stopPropagation();
-          setSlashMenuState(s => s ? { ...s, selectedIndex: (s.selectedIndex + 1) % TURN_INTO_ITEMS.length } : null);
+          setSlashMenuState(s => s ? { ...s, selectedIndex: (s.selectedIndex + COLS) < total ? s.selectedIndex + COLS : s.selectedIndex % COLS } : null);
           return;
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
           e.stopPropagation();
-          setSlashMenuState(s => s ? { ...s, selectedIndex: (s.selectedIndex - 1 + TURN_INTO_ITEMS.length) % TURN_INTO_ITEMS.length } : null);
+          setSlashMenuState(s => {
+            if (!s) return null;
+            if (s.selectedIndex - COLS >= 0) return { ...s, selectedIndex: s.selectedIndex - COLS };
+            const col = s.selectedIndex % COLS;
+            let lastInCol = col;
+            while (lastInCol + COLS < total) lastInCol += COLS;
+            return { ...s, selectedIndex: lastInCol };
+          });
           return;
         }
         if (e.key === 'Enter') {
           e.preventDefault();
           e.stopPropagation();
-          const selectedCmd = TURN_INTO_ITEMS[Math.min(slashMenuState.selectedIndex, TURN_INTO_ITEMS.length - 1)];
+          const selectedCmd = TURN_INTO_ITEMS[Math.min(slashMenuState.selectedIndex, total - 1)];
           if (selectedCmd.type === 'table') insertTable(blockId);
           else executeSlashCommand(selectedCmd, blockId);
           return;
@@ -2698,17 +2950,20 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
           setColorNav({ col: 'text', row: 0 });
           return;
         }
-        // Other quick shortcuts (1, 2, L, V, K, D, M)
+        // Direct quick shortcuts from Main View (1~6 for H1~H6, P/Q/L/O/V/K/D/M)
         if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
-          const matched = MAIN_MENU_ITEMS.find(m => m.shortcut.toLowerCase() === e.key.toLowerCase());
-          if (matched) {
+          const k = e.key.toLowerCase();
+          if (k === 'm') {
             e.preventDefault();
             e.stopPropagation();
-            if (matched.isTable) insertTable(blockId);
-            else if (matched.cmdId) {
-              const cmd = SLASH_COMMANDS.find(c => c.id === matched.cmdId);
-              if (cmd) executeSlashCommand(cmd, blockId);
-            }
+            insertTable(blockId);
+            return;
+          }
+          const directTurnCmd = TURN_INTO_ITEMS.find(c => c.type !== 'table' && c.shortcut.toLowerCase() === k);
+          if (directTurnCmd) {
+            e.preventDefault();
+            e.stopPropagation();
+            executeSlashCommand(directTurnCmd, blockId);
             return;
           }
         }
@@ -2960,20 +3215,34 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
           return;
         }
 
-        // 3. ArrowUp / ArrowDown: Move vertically between rows in the same column
+        // 3. ArrowUp / ArrowDown: Traverse wrapped visual lines inside cell first, then move between rows
         if (e.key === 'ArrowUp' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0) {
+            const { isFirst } = isCaretOnFirstVisualLine(cell, sel.getRangeAt(0));
+            if (!isFirst) {
+              return; // Let browser move up one wrapped visual line inside the cell
+            }
+          }
           if (currRowIndex > 0) {
             e.preventDefault();
             e.stopPropagation();
             const targetRow = allRows[currRowIndex - 1];
             const targetCell = targetRow.children[Math.min(colIndex, targetRow.children.length - 1)] as HTMLElement;
-            if (targetCell) focusCell(targetCell, 'start');
+            if (targetCell) focusCell(targetCell, 'end');
             return;
           }
-          // If currRowIndex === 0, allow falling through to navigate to block above table
+          // If currRowIndex === 0 and on first visual line, allow falling through to navigate to block above table
         }
 
         if (e.key === 'ArrowDown' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0) {
+            const { isLast } = isCaretOnLastVisualLine(cell, sel.getRangeAt(0));
+            if (!isLast) {
+              return; // Let browser move down one wrapped visual line inside the cell
+            }
+          }
           if (currRowIndex >= 0 && currRowIndex < allRows.length - 1) {
             e.preventDefault();
             e.stopPropagation();
@@ -2982,7 +3251,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
             if (targetCell) focusCell(targetCell, 'start');
             return;
           }
-          // If at bottom row, allow falling through to navigate to block below table
+          // If at bottom row and on last visual line, allow falling through to navigate to block below table
         }
 
         // 4. ArrowRight: Move within cell, and jump to start of next cell when at end of cell text
@@ -3394,8 +3663,19 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
       }
     }
 
-    // Arrow Up / Down: Directly navigate between visible cells
+    // Arrow Up / Down: Traverse wrapped visual lines inside the current block first,
+    // and only move to the adjacent visible block when on the first / last visual line.
     if (e.key === 'ArrowUp' && !e.ctrlKey && !e.shiftKey) {
+      const sel = window.getSelection();
+      let caretRect: DOMRect | null = null;
+      if (sel && sel.rangeCount > 0 && block.type !== 'divider') {
+        const range = sel.getRangeAt(0);
+        const res = isCaretOnFirstVisualLine(e.currentTarget as HTMLElement, range);
+        caretRect = res.caretRect;
+        if (!res.isFirst) {
+          return; // Stay in current block and let browser move up one visual line
+        }
+      }
       let prevIdx = index - 1;
       while (prevIdx >= 0 && hiddenBlockIds.has(currentBlocks[prevIdx].id)) {
         prevIdx--;
@@ -3406,11 +3686,21 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
         setFocusedBlockId(prevBlock.id);
         setSelectedBlockIds(new Set([prevBlock.id]));
         setLastAnchorBlockId(prevBlock.id);
-        focusBlock(prevBlock.id, 0);
+        focusBlockAtVisualEdge(prevBlock.id, 'bottom', caretRect?.left);
         return;
       }
     }
     if (e.key === 'ArrowDown' && !e.ctrlKey && !e.shiftKey) {
+      const sel = window.getSelection();
+      let caretRect: DOMRect | null = null;
+      if (sel && sel.rangeCount > 0 && block.type !== 'divider') {
+        const range = sel.getRangeAt(0);
+        const res = isCaretOnLastVisualLine(e.currentTarget as HTMLElement, range);
+        caretRect = res.caretRect;
+        if (!res.isLast) {
+          return; // Stay in current block and let browser move down one visual line
+        }
+      }
       let nextIdx = index + 1;
       while (nextIdx < currentBlocks.length && hiddenBlockIds.has(currentBlocks[nextIdx].id)) {
         nextIdx++;
@@ -3421,7 +3711,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
         setFocusedBlockId(nextBlock.id);
         setSelectedBlockIds(new Set([nextBlock.id]));
         setLastAnchorBlockId(nextBlock.id);
-        focusBlock(nextBlock.id, 0);
+        focusBlockAtVisualEdge(nextBlock.id, 'top', caretRect?.left);
         return;
       }
     }
@@ -3468,19 +3758,18 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
     focusBlock(block.id, 0);
   }, [baseDir, onUpdateBlocks]);
 
-  // Right-click context menu on Grip handle
+  // Right-click context menu on Grip handle (exact viewport cursor coordinates; clamped in useLayoutEffect via Portal)
   const handleGripContextMenu = useCallback((e: React.MouseEvent, blockId: string) => {
     e.preventDefault();
     e.stopPropagation();
+    setContextMenuState(null);
     setSelectedBlockIds(prev => {
       if (prev.has(blockId)) return prev;
       return new Set([blockId]);
     });
     setLastAnchorBlockId(blockId);
     setFocusedBlockId(blockId);
-    const x = Math.min(e.clientX, window.innerWidth - 200);
-    const y = Math.min(e.clientY, window.innerHeight - 180);
-    setGripMenuState({ x, y, blockId });
+    setGripMenuState({ x: e.clientX, y: e.clientY, blockId });
   }, []);
 
   // Pointer-based Drag & Drop for grip handles (Bypasses WebView2 HTML5 DnD limitations)
@@ -4044,7 +4333,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                     </>
                   )}
 
-                  {/* 3. Turn into View (All Block Types & Table inside Turn into) */}
+                  {/* 3. Turn into View (Compact 4-column icon grid matching MarhNote with corner shortcuts) */}
                   {slashMenuState.view === 'turnInto' && !slashMenuState.filterText && (
                     <>
                       <div className="mhz-td-menu-sub-header">
@@ -4052,29 +4341,28 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                           <ChevronLeft size={13} />
                         </button>
                         <span className="mhz-td-menu-sub-title">Turn into</span>
-                        <span className="mhz-td-menu-esc-hint">ESC to back</span>
+                        <span className="mhz-td-menu-esc-hint">ESC</span>
                       </div>
-                      <div className="mhz-td-turn-into-list">
+                      <div className="mhz-td-turn-into-grid">
                         {TURN_INTO_ITEMS.map((cmd, cIdx) => {
                           const isActive = cIdx === slashMenuState.selectedIndex;
                           return (
-                            <div
+                            <button
                               key={cmd.id}
-                              className={`mhz-td-slash-item ${isActive ? 'active' : ''}`}
+                              type="button"
+                              className={`mhz-td-turn-into-tile ${isActive ? 'active' : ''}`}
                               onMouseEnter={() => setSlashMenuState(s => s ? { ...s, selectedIndex: cIdx } : null)}
+                              onMouseDown={(e) => e.preventDefault()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 if (cmd.type === 'table') insertTable(block.id);
                                 else executeSlashCommand(cmd, block.id);
                               }}
+                              title={`${cmd.label} (${cmd.shortcut})`}
                             >
-                              <div className="mhz-td-slash-icon">{cmd.icon}</div>
-                              <div className="mhz-td-slash-info">
-                                <div className="mhz-td-slash-label">{cmd.label}</div>
-                                <div className="mhz-td-slash-desc">{cmd.description}</div>
-                              </div>
-                              <div className="mhz-td-slash-shortcut">{cmd.shortcut}</div>
-                            </div>
+                              {cmd.icon}
+                              <span className="mhz-td-tile-shortcut">{cmd.shortcut}</span>
+                            </button>
                           );
                         })}
                       </div>
@@ -4195,9 +4483,10 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
         <span>Add Block</span>
       </button>
 
-      {/* Right-Click Floating Selection Context Menu (Bold, Italic, Underline, Strike, Colors) */}
-      {contextMenuState && (
+      {/* Right-Click Floating Selection Context Menu (Portal to document.body to stay unzoomed and viewport-clamped) */}
+      {contextMenuState && createPortal(
         <div
+          ref={contextMenuRef}
           className="mhz-td-context-menu"
           style={{ left: `${contextMenuState.x}px`, top: `${contextMenuState.y}px` }}
           onClick={(e) => e.stopPropagation()}
@@ -4342,12 +4631,14 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* Right-Click Grip Context Menu (Edit F2, Align, Colors, Indent, Outdent, Move Up, Move Down, Delete) */}
-      {gripMenuState && (
+      {/* Right-Click Grip Context Menu (Portal to document.body to stay unzoomed and viewport-clamped) */}
+      {gripMenuState && createPortal(
         <div
+          ref={gripMenuRef}
           className="mhz-td-context-menu mhz-td-grip-menu"
           style={{ left: `${gripMenuState.x}px`, top: `${gripMenuState.y}px` }}
           onClick={(e) => e.stopPropagation()}
@@ -4469,7 +4760,8 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
             <span>Delete {selectedBlockIds.size > 1 ? `(${selectedBlockIds.size} Blocks)` : 'Block'}</span>
             <span className="mhz-td-context-shortcut">Del</span>
           </button>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Table Context Menu (Row/Column Insert/Delete) */}

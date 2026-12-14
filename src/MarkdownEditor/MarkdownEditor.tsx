@@ -7,6 +7,7 @@ import { rename, writeFile, copyFile, exists } from '@tauri-apps/plugin-fs';
 import { marked } from 'marked';
 import {
   FileText,
+  ExternalLink,
   Save,
   Undo2,
   Redo2,
@@ -109,6 +110,23 @@ const highlightPreviewHtml = (
 
 interface MarkdownEditorProps {
   initialFilePath?: string;
+  openTabs?: Array<{ key: string; path: string; name: string }>;
+  paneRole?: 'single' | 'primary' | 'secondary';
+  splitMode?: 'none' | 'vertical' | 'horizontal';
+  showWindowControls?: boolean;
+  showSplitControl?: boolean;
+  onSelectTab?: (path: string, name: string) => void;
+  onCloseTab?: (key: string) => void;
+  onDetachTab?: (path: string, name: string) => void;
+  onSplitModeChange?: (mode: 'none' | 'vertical' | 'horizontal') => void;
+  onFileRenamed?: (oldPath: string, newPath: string) => void;
+  isSyncEnabled?: boolean;
+  onToggleSync?: (initZoom?: number, initRatioY?: number, initRatioX?: number) => void;
+  externalSyncZoom?: { zoom: number; seq: number } | null;
+  externalSyncScroll?: { ratioY: number; ratioX: number; seq: number } | null;
+  onSyncZoomChange?: (zoom: number) => void;
+  onSyncScrollChange?: (ratioY: number, ratioX: number) => void;
+  onFullscreenChange?: (isFullscreen: boolean) => void;
 }
 
 /**
@@ -209,7 +227,26 @@ const isBlockStructuralChange = (prev: Block[], next: Block[]): boolean => {
   return false;
 };
 
-export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath }) => {
+export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
+  initialFilePath,
+  openTabs,
+  paneRole = 'single',
+  splitMode = 'none',
+  showWindowControls = true,
+  showSplitControl = false,
+  onSelectTab,
+  onCloseTab,
+  onDetachTab,
+  onSplitModeChange,
+  onFileRenamed,
+  isSyncEnabled = false,
+  onToggleSync,
+  externalSyncZoom,
+  externalSyncScroll,
+  onSyncZoomChange,
+  onSyncScrollChange,
+  onFullscreenChange,
+}) => {
   const [filePath, setFilePath] = useState<string>(initialFilePath || '');
   const [content, setContent] = useState<string>('');
   const [savedContent, setSavedContent] = useState<string>('');
@@ -252,8 +289,23 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
   const [showConfirmClose, setShowConfirmClose] = useState<boolean>(false);
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
 
-  // Header filename context menu & inline renaming
-  const [fileContextMenu, setFileContextMenu] = useState<{ x: number; y: number } | null>(null);
+  // Header filename context menu, multi-file combobox, split menu & inline renaming
+  const [fileContextMenu, setFileContextMenu] = useState<{
+    x: number;
+    y: number;
+    targetKey?: string;
+    targetPath?: string;
+    targetName?: string;
+  } | null>(null);
+  const [fileComboOpen, setFileComboOpen] = useState<boolean>(false);
+  const [splitMenuOpen, setSplitMenuOpen] = useState<boolean>(false);
+  const [toolbarOverflowOpen, setToolbarOverflowOpen] = useState<boolean>(false);
+  const [overflowButtons, setOverflowButtons] = useState<Array<{ label: string; title: string; active: boolean; disabled: boolean; trigger: () => void }>>([]);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const toolbarItemsRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const zoomLevelRef = useRef<number>(zoomLevel);
+  zoomLevelRef.current = zoomLevel;
   const [isRenamingHeader, setIsRenamingHeader] = useState<boolean>(false);
   const [renameInputVal, setRenameInputVal] = useState<string>('');
 
@@ -377,14 +429,22 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
 
   const isTextFile = useMemo(() => isTextNonMarkdown(filePath), [filePath]);
 
-  // Dismiss header context menu on outside click
+  // Dismiss header context menu, file combobox & split menu on outside click
   useEffect(() => {
     const handleCloseMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
-      if (target.closest('.mhz-md-header-context-menu') || target.closest('.mhz-md-title-filename')) {
-        return;
+      if (!target.closest('.mhz-md-header-context-menu') && !target.closest('.mhz-md-title-filename') && !target.closest('.mhz-md-file-combo-btn') && !target.closest('.mhz-md-file-combo-menu')) {
+        setFileContextMenu(null);
       }
-      setFileContextMenu(null);
+      if (!target.closest('.mhz-md-file-combobox')) {
+        setFileComboOpen(false);
+      }
+      if (!target.closest('.mhz-md-split-wrap')) {
+        setSplitMenuOpen(false);
+      }
+      if (!target.closest('.mhz-md-toolbar-overflow-wrap')) {
+        setToolbarOverflowOpen(false);
+      }
     };
     window.addEventListener('mousedown', handleCloseMenu);
     return () => window.removeEventListener('mousedown', handleCloseMenu);
@@ -457,8 +517,12 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     const newFilePath = folderPath ? `${folderPath}${sep}${trimmed}` : trimmed;
 
     try {
+      const oldPath = filePath;
       await rename(filePath, newFilePath);
       setFilePath(newFilePath);
+      if (onFileRenamed) {
+        onFileRenamed(oldPath, newFilePath);
+      }
 
       try {
         const win = getCurrentWindow();
@@ -608,6 +672,12 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     }
   }, []);
 
+  useEffect(() => {
+    if (onFullscreenChange) {
+      onFullscreenChange(isFullscreen);
+    }
+  }, [isFullscreen, onFullscreenChange]);
+
   // Toggle Fullscreen handler
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -671,10 +741,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     };
   }, [isFullscreen]);
 
-  // Helper to get active scroll container
+  // Helper to get active scroll container (scoped to this editor pane's rootRef!)
   const getScrollContainer = useCallback((): HTMLElement | null => {
+    const scope = rootRef.current;
     if (viewMode === 'wysiwyg') {
-      const el = document.querySelector('.mhz-td-wrapper') as HTMLElement | null;
+      const el = scope?.querySelector('.mhz-td-wrapper') as HTMLElement | null;
       if (el) return el;
     } else if (viewMode === 'preview') {
       if (previewRef.current) return previewRef.current;
@@ -688,10 +759,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     }
 
     return (
-      (document.querySelector('.mhz-td-wrapper') as HTMLElement | null) ||
+      (scope?.querySelector('.mhz-td-wrapper') as HTMLElement | null) ||
       previewRef.current ||
       textareaRef.current ||
-      (document.querySelector('.mhz-md-body') as HTMLElement | null)
+      (scope?.querySelector('.mhz-md-body') as HTMLElement | null)
     );
   }, [viewMode]);
 
@@ -770,20 +841,23 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     setTimeout(() => setSaveNotification(null), 3500);
   }, [viewMode, blocks, content, textRules, pushHistory]);
 
-  // Switch to WYSIWYG Mode (with option to review reverse ingestion)
+  // Switch to WYSIWYG Mode (for Markdown files use standard parseMarkdownToBlocks; for Plain Text use reverse ingestion rules)
   const handleSwitchToWysiwyg = useCallback((forceReviewModal = false) => {
-    if (forceReviewModal || shouldShowIngestionModal()) {
+    const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
+    if (forceReviewModal || (isTextFile && shouldShowIngestionModal())) {
       setIngestionModalOpen(true);
       return;
     }
-    const newBlocks = parseTextToBlocksWithRules(content, reverseRules);
+    const newBlocks = isTextFile
+      ? parseTextToBlocksWithRules(content, reverseRules)
+      : parseMarkdownToBlocks(content, currentDir);
     blocksRef.current = newBlocks;
     setBlocks(newBlocks);
     setViewMode('wysiwyg');
     pushHistory({ content, blocks: newBlocks.map(b => ({ ...b })) });
     setSaveNotification('Switched to Markdown (WYSIWYG) Mode');
     setTimeout(() => setSaveNotification(null), 2500);
-  }, [content, reverseRules, pushHistory]);
+  }, [filePath, isTextFile, content, reverseRules, pushHistory]);
 
   const handleApplyIngestion = useCallback((newBlocks: Block[], updatedRules: PatternRule[]) => {
     setReverseRules(updatedRules);
@@ -814,11 +888,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
   // Update history on content changes (Source mode)
   const updateContentWithHistory = useCallback((newText: string) => {
     setContent(newText);
-    const parsedBlocks = parseTextToBlocksWithRules(newText, reverseRules);
+    const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
+    const parsedBlocks = isTextFile
+      ? parseTextToBlocksWithRules(newText, reverseRules)
+      : parseMarkdownToBlocks(newText, currentDir);
     blocksRef.current = parsedBlocks;
     setBlocks(parsedBlocks);
     pushHistory({ content: newText, blocks: parsedBlocks.map(b => ({ ...b })) });
-  }, [pushHistory, reverseRules]);
+  }, [filePath, isTextFile, pushHistory, reverseRules]);
 
   // Helper to find changed block between two block snapshots for Undo/Redo scroll
   const findChangedBlockId = (before: Block[], after: Block[]): string | null => {
@@ -1357,30 +1434,80 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     };
   }, []);
 
+  const suppressSyncScrollUntilRef = useRef<number>(0);
+  const syncScrollRafRef = useRef<number | null>(null);
+
   // MD File Content Zoom Control (Zooms only the document body)
   const triggerZoomChange = useCallback((delta: number | 'reset') => {
-    setZoomLevel((prev) => {
-      let next: number;
-      if (delta === 'reset') {
-        next = 1.0;
-      } else {
-        next = Math.max(0.5, Math.min(2.5, Math.round((prev + delta) * 10) / 10));
+    const prev = zoomLevelRef.current;
+    const next = delta === 'reset'
+      ? 1.0
+      : Math.max(0.5, Math.min(2.5, Math.round((prev + delta) * 10) / 10));
+
+    zoomLevelRef.current = next;
+    setZoomLevel(next);
+
+    setShowZoomHud(true);
+    if (zoomHudTimeoutRef.current) clearTimeout(zoomHudTimeoutRef.current);
+    zoomHudTimeoutRef.current = setTimeout(() => setShowZoomHud(false), 1600);
+
+    if (zoomSaveTimeoutRef.current) clearTimeout(zoomSaveTimeoutRef.current);
+    zoomSaveTimeoutRef.current = setTimeout(() => {
+      try {
+        localStorage.setItem('mhz_md_zoom_level', next.toString());
+      } catch (e) {}
+    }, 500);
+
+    if (isSyncEnabled && onSyncZoomChange) {
+      onSyncZoomChange(next);
+    }
+  }, [isSyncEnabled, onSyncZoomChange]);
+
+  // Apply remote synced zoom from the peer split pane
+  useEffect(() => {
+    if (!externalSyncZoom) return;
+    zoomLevelRef.current = externalSyncZoom.zoom;
+    setZoomLevel((prev) => (Math.abs(prev - externalSyncZoom.zoom) < 0.005 ? prev : externalSyncZoom.zoom));
+  }, [externalSyncZoom?.seq, externalSyncZoom?.zoom]);
+
+  // Apply remote synced scroll from the peer split pane (proportional %)
+  useEffect(() => {
+    if (!externalSyncScroll) return;
+    const el = getScrollContainer();
+    if (!el) return;
+    suppressSyncScrollUntilRef.current = Date.now() + 150;
+    const maxY = Math.max(0, el.scrollHeight - el.clientHeight);
+    const maxX = Math.max(0, el.scrollWidth - el.clientWidth);
+    el.scrollTop = Math.max(0, Math.min(maxY, externalSyncScroll.ratioY * maxY));
+    el.scrollLeft = Math.max(0, Math.min(maxX, externalSyncScroll.ratioX * maxX));
+  }, [externalSyncScroll?.seq, externalSyncScroll?.ratioY, externalSyncScroll?.ratioX, getScrollContainer]);
+
+  // Emit local scroll position (%) to peer split pane when Sync is enabled
+  useEffect(() => {
+    if (!isSyncEnabled || !onSyncScrollChange || isLoading) return;
+    const el = getScrollContainer();
+    if (!el) return;
+    const onScroll = () => {
+      if (Date.now() < suppressSyncScrollUntilRef.current) return;
+      if (syncScrollRafRef.current !== null) return;
+      syncScrollRafRef.current = requestAnimationFrame(() => {
+        syncScrollRafRef.current = null;
+        const maxY = Math.max(0, el.scrollHeight - el.clientHeight);
+        const maxX = Math.max(0, el.scrollWidth - el.clientWidth);
+        const ratioY = maxY > 0 ? el.scrollTop / maxY : 0;
+        const ratioX = maxX > 0 ? el.scrollLeft / maxX : 0;
+        onSyncScrollChange(ratioY, ratioX);
+      });
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (syncScrollRafRef.current !== null) {
+        cancelAnimationFrame(syncScrollRafRef.current);
+        syncScrollRafRef.current = null;
       }
-
-      setShowZoomHud(true);
-      if (zoomHudTimeoutRef.current) clearTimeout(zoomHudTimeoutRef.current);
-      zoomHudTimeoutRef.current = setTimeout(() => setShowZoomHud(false), 1600);
-
-      if (zoomSaveTimeoutRef.current) clearTimeout(zoomSaveTimeoutRef.current);
-      zoomSaveTimeoutRef.current = setTimeout(() => {
-        try {
-          localStorage.setItem('mhz_md_zoom_level', next.toString());
-        } catch (e) {}
-      }, 500);
-
-      return next;
-    });
-  }, []);
+    };
+  }, [isSyncEnabled, onSyncScrollChange, viewMode, isLoading, getScrollContainer]);
 
   // Global Keydown Handler (Save shortcut, Undo/Redo, Zoom shortcuts, Alt+F Reading controls, Alt+T TOC)
   useEffect(() => {
@@ -1447,8 +1574,18 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
           return;
         }
       }
-      // 4. Alt+F or F11 (Toggle Fullscreen / Reading Mode)
+      // 4. Alt+F or F11 (Toggle Fullscreen / Reading Mode) — in Split mode, only trigger for the focused/active pane
       if ((e.altKey && (e.key === 'f' || e.key === 'F')) || e.key === 'F11') {
+        if (splitMode !== 'none' && !isFullscreenRef.current) {
+          const activeInThisPane = !!(rootRef.current && document.activeElement && rootRef.current.contains(document.activeElement));
+          if (!activeInThisPane && paneRole === 'secondary') {
+            return;
+          }
+          if (!activeInThisPane && paneRole === 'primary') {
+            const anyInOtherPane = !!document.activeElement?.closest('.mhz-md-pane') && document.activeElement?.closest('.mhz-md-pane') !== rootRef.current?.closest('.mhz-md-pane');
+            if (anyInOtherPane) return;
+          }
+        }
         e.preventDefault();
         e.stopPropagation();
         toggleFullscreen();
@@ -1586,10 +1723,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     return () => window.removeEventListener('keydown', handleGlobalKeyDown, true);
   }, [handleSave, handleUndo, handleRedo, toggleFullscreen, exitFullscreen, scrollPage, triggerZoomChange, viewMode, isTextFile]);
 
-  // Ctrl + Mouse Wheel Zoom Handler
+  // Ctrl + Mouse Wheel Zoom Handler (scoped to this pane only; synced to peer when Sync is ON)
   useEffect(() => {
     const handleWheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) {
+        if (rootRef.current && e.target instanceof Node && !rootRef.current.contains(e.target)) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         const delta = e.deltaY < 0 ? 0.1 : -0.1;
@@ -2144,8 +2284,88 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
     }
   }, [viewMode, content, fontSize]);
 
+  // Single-row responsive toolbar overflow (⋯ menu instead of wrapping to 2 lines)
+  const recalcToolbarOverflow = useCallback(() => {
+    const bar = toolbarRef.current;
+    const itemsEl = toolbarItemsRef.current;
+    if (!bar || !itemsEl) return;
+
+    itemsEl.querySelectorAll('.mhz-toolbar-overflow-hidden').forEach((el) => {
+      el.classList.remove('mhz-toolbar-overflow-hidden');
+    });
+
+    const barStyle = getComputedStyle(bar);
+    const padX = (parseFloat(barStyle.paddingLeft) || 0) + (parseFloat(barStyle.paddingRight) || 0);
+    const availableW = bar.clientWidth - padX - 8;
+
+    if (itemsEl.scrollWidth <= availableW) {
+      setOverflowButtons([]);
+      return;
+    }
+
+    const targetMaxW = Math.max(0, availableW - 36);
+    const allButtons = Array.from(itemsEl.querySelectorAll<HTMLButtonElement>('button.mhz-md-tool-btn'));
+    const hiddenBtns: HTMLButtonElement[] = [];
+
+    for (let i = allButtons.length - 1; i >= 0; i--) {
+      if (itemsEl.scrollWidth <= targetMaxW) break;
+      const btn = allButtons[i];
+      if (getComputedStyle(btn).display === 'none') continue;
+      btn.classList.add('mhz-toolbar-overflow-hidden');
+      hiddenBtns.unshift(btn);
+    }
+
+    // Hide empty groups and dangling separators
+    itemsEl.querySelectorAll<HTMLElement>('.mhz-md-toolbar-group').forEach((grp) => {
+      const visibleBtn = Array.from(grp.querySelectorAll<HTMLButtonElement>('button.mhz-md-tool-btn')).some(
+        (b) => !b.classList.contains('mhz-toolbar-overflow-hidden')
+      );
+      if (!visibleBtn) grp.classList.add('mhz-toolbar-overflow-hidden');
+    });
+
+    const seps = Array.from(itemsEl.querySelectorAll<HTMLElement>('.mhz-md-toolbar-sep'));
+    for (const sep of seps) {
+      const prev = sep.previousElementSibling as HTMLElement | null;
+      const next = sep.nextElementSibling as HTMLElement | null;
+      if (
+        !prev || !next ||
+        prev.classList.contains('mhz-toolbar-overflow-hidden') ||
+        next.classList.contains('mhz-toolbar-overflow-hidden')
+      ) {
+        sep.classList.add('mhz-toolbar-overflow-hidden');
+      }
+    }
+
+    setOverflowButtons(
+      hiddenBtns.map((btn) => {
+        const rawLabel = btn.textContent?.trim() || '';
+        const titleMain = (btn.title || '').split('(')[0].trim();
+        const label = rawLabel.length >= 2 ? rawLabel : (titleMain || rawLabel || 'Action');
+        return {
+          label,
+          title: btn.title || label,
+          active: btn.classList.contains('active'),
+          disabled: btn.disabled,
+          trigger: () => btn.click(),
+        };
+      })
+    );
+  }, []);
+
+  useEffect(() => {
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const ro = new ResizeObserver(() => recalcToolbarOverflow());
+    ro.observe(bar);
+    const t = window.setTimeout(recalcToolbarOverflow, 30);
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(t);
+    };
+  }, [recalcToolbarOverflow, viewMode, isTextFile, splitMode, showToc, wordWrap]);
+
   return (
-    <div className={`mhz-md-root ${isFullscreen ? 'mhz-md-zen-fullscreen' : ''}`}>
+    <div ref={rootRef} className={`mhz-md-root ${isFullscreen ? 'mhz-md-zen-fullscreen' : ''} ${splitMode !== 'none' ? 'mhz-md-in-split' : ''}`}>
       {/* 1. Custom Frameless Titlebar with Window Dragging */}
       <div
         className={`mhz-md-titlebar ${isTitlebarPeeking ? 'peeking' : ''}`}
@@ -2197,6 +2417,110 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
                 }
               }}
             />
+          ) : openTabs && openTabs.length > 0 ? (
+            <div className="mhz-md-file-combobox" onMouseDown={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={`mhz-md-file-combo-btn ${fileComboOpen ? 'open' : ''}`}
+                draggable
+                onDragStart={(e) => {
+                  const currentKey = filePath.trim().replace(/\\/g, '/').toLowerCase();
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('application/x-mhzipy-md-tab', JSON.stringify({
+                    key: currentKey,
+                    path: filePath,
+                    name: fileName,
+                    source: paneRole === 'secondary' ? 'secondary' : 'primary',
+                  }));
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFileContextMenu(null);
+                  setFileComboOpen((v) => !v);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const currentKey = filePath.trim().replace(/\\/g, '/').toLowerCase();
+                  setFileContextMenu({
+                    x: Math.min(e.clientX, window.innerWidth - 210),
+                    y: Math.min(e.clientY, window.innerHeight - 160),
+                    targetKey: currentKey,
+                    targetPath: filePath,
+                    targetName: fileName,
+                  });
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setFileComboOpen(false);
+                  handleStartRename();
+                }}
+                title="Switch open file / Drag to split pane / Right-click for options"
+              >
+                <span className="mhz-md-title-filename-text">{fileName}</span>
+                {openTabs.length > 1 && (
+                  <span className="mhz-md-file-combo-count">{openTabs.length}</span>
+                )}
+                <span className="mhz-md-file-combo-caret">▾</span>
+              </button>
+              {fileComboOpen && (
+                <div className="mhz-md-file-combo-menu">
+                  {openTabs.map((tab) => {
+                    const isCurrent = tab.key === filePath.trim().replace(/\\/g, '/').toLowerCase();
+                    return (
+                      <div
+                        key={tab.key}
+                        className={`mhz-md-file-combo-item ${isCurrent ? 'active' : ''}`}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('application/x-mhzipy-md-tab', JSON.stringify({
+                            key: tab.key,
+                            path: tab.path,
+                            name: tab.name,
+                            source: paneRole === 'secondary' ? 'secondary' : 'combobox',
+                          }));
+                          setTimeout(() => setFileComboOpen(false), 0);
+                        }}
+                        onClick={() => {
+                          setFileComboOpen(false);
+                          if (!isCurrent && onSelectTab) {
+                            onSelectTab(tab.path, tab.name);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFileContextMenu({
+                            x: Math.min(e.clientX, window.innerWidth - 210),
+                            y: Math.min(e.clientY, window.innerHeight - 160),
+                            targetKey: tab.key,
+                            targetPath: tab.path,
+                            targetName: tab.name,
+                          });
+                        }}
+                        title={`${tab.path}\n(Right-click for options)`}
+                      >
+                        <span className="mhz-md-file-combo-item-name">{tab.name}</span>
+                        {openTabs.length > 1 && onCloseTab && (
+                          <button
+                            type="button"
+                            className="mhz-md-file-combo-item-close"
+                            title="Close from Window"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              onCloseTab(tab.key);
+                            }}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           ) : (
             <span
               className="mhz-md-title-filename"
@@ -2204,7 +2528,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
                 e.preventDefault();
                 e.stopPropagation();
                 const rect = e.currentTarget.getBoundingClientRect();
-                setFileContextMenu({ x: rect.left, y: rect.bottom + 6 });
+                setFileContextMenu({ x: rect.left, y: rect.bottom + 6, targetPath: filePath, targetName: fileName });
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
@@ -2262,6 +2586,75 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
         </div>
 
         <div className="mhz-md-titlebar-right">
+          {showSplitControl && onSplitModeChange && (
+            <div className="mhz-md-split-wrap" onMouseDown={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={`mhz-md-win-btn ${splitMode !== 'none' ? 'split-active' : ''}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSplitMenuOpen((v) => !v);
+                }}
+                title="Split View (Vertical / Horizontal / Restore)"
+              >
+                {splitMode === 'vertical' ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2" /><line x1="12" y1="4" x2="12" y2="20" /></svg>
+                ) : splitMode === 'horizontal' ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2" /><line x1="3" y1="12" x2="21" y2="12" /></svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2" /></svg>
+                )}
+              </button>
+              {splitMenuOpen && (
+                <div className="mhz-md-split-menu">
+                  <button
+                    type="button"
+                    className={`mhz-md-split-menu-item ${splitMode === 'vertical' ? 'active' : ''}`}
+                    onClick={() => { setSplitMenuOpen(false); onSplitModeChange('vertical'); }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2" /><line x1="12" y1="4" x2="12" y2="20" /></svg>
+                    <span>Vertical Split</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`mhz-md-split-menu-item ${splitMode === 'horizontal' ? 'active' : ''}`}
+                    onClick={() => { setSplitMenuOpen(false); onSplitModeChange('horizontal'); }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2" /><line x1="3" y1="12" x2="21" y2="12" /></svg>
+                    <span>Horizontal Split</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`mhz-md-split-menu-item ${splitMode === 'none' ? 'active' : ''}`}
+                    onClick={() => { setSplitMenuOpen(false); onSplitModeChange('none'); }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="4" width="18" height="16" rx="2" /></svg>
+                    <span>Restore Single View</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {showSplitControl && splitMode !== 'none' && onToggleSync && (
+            <button
+              type="button"
+              className={`mhz-md-win-btn ${isSyncEnabled ? 'split-active' : ''}`}
+              onClick={() => {
+                const nextEnabled = !isSyncEnabled;
+                const el = getScrollContainer();
+                const maxY = el ? Math.max(0, el.scrollHeight - el.clientHeight) : 0;
+                const maxX = el ? Math.max(0, el.scrollWidth - el.clientWidth) : 0;
+                const rY = maxY > 0 && el ? el.scrollTop / maxY : 0;
+                const rX = maxX > 0 && el ? el.scrollLeft / maxX : 0;
+                onToggleSync(zoomLevelRef.current, rY, rX);
+                setSaveNotification(nextEnabled ? 'Split Sync ON' : 'Split Sync OFF');
+                setTimeout(() => setSaveNotification(null), 1600);
+              }}
+              title={isSyncEnabled ? 'Sync Zoom & Scroll (ON - Click to turn off)' : 'Sync Zoom & Scroll (OFF - Click to sync both panes)'}
+            >
+              <LinkIcon size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="mhz-md-win-btn"
@@ -2278,32 +2671,37 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
           >
             {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
-          <button
-            className="mhz-md-win-btn"
-            onClick={handleMinimize}
-            title="Minimize"
-          >
-            <WindowMinIcon size={14} />
-          </button>
-          <button
-            className="mhz-md-win-btn"
-            onClick={handleToggleMaximize}
-            title={isMaximized ? "Restore" : "Maximize"}
-          >
-            {isMaximized ? <WindowRestoreIcon size={13} /> : <Square size={13} />}
-          </button>
-          <button
-            className="mhz-md-win-btn close"
-            onClick={handleCloseWindow}
-            title="Close"
-          >
-            <X size={15} />
-          </button>
+          {showWindowControls && (
+            <>
+              <button
+                className="mhz-md-win-btn"
+                onClick={handleMinimize}
+                title="Minimize"
+              >
+                <WindowMinIcon size={14} />
+              </button>
+              <button
+                className="mhz-md-win-btn"
+                onClick={handleToggleMaximize}
+                title={isMaximized ? "Restore" : "Maximize"}
+              >
+                {isMaximized ? <WindowRestoreIcon size={13} /> : <Square size={13} />}
+              </button>
+              <button
+                className="mhz-md-win-btn close"
+                onClick={handleCloseWindow}
+                title="Close"
+              >
+                <X size={15} />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* 2. Top Action Toolbar (Centered & Compact) */}
-      <div className="mhz-md-toolbar">
+      {/* 2. Top Action Toolbar (Single-row with ⋯ Overflow Menu) */}
+      <div className="mhz-md-toolbar" ref={toolbarRef}>
+        <div className="mhz-md-toolbar-items" ref={toolbarItemsRef}>
         {/* Converter & Rules Group */}
         <div className="mhz-md-toolbar-group">
           {viewMode === 'wysiwyg' ? (
@@ -2311,10 +2709,9 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
               type="button"
               className="mhz-md-tool-btn primary"
               onClick={() => handleRevertToPlainText()}
-              title="Convert current Markdown blocks to Plain Text format using defined rules and return to Source/Text editor"
+              title="Revert to Plain Text (Convert current Markdown blocks to Plain Text using defined rules)"
             >
               <FileText size={14} />
-              <span>Revert to Plain Text</span>
             </button>
           ) : (
             <div style={{ display: 'inline-flex', alignItems: 'center' }}>
@@ -2322,17 +2719,16 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
                 type="button"
                 className="mhz-md-tool-btn primary"
                 onClick={() => handleSwitchToWysiwyg(false)}
-                title="Switch to Markdown / WYSIWYG Block mode"
+                title="Switch to Markdown (WYSIWYG) Mode"
                 style={{ borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
               >
                 <Sparkles size={14} />
-                <span>Switch to MD Mode</span>
               </button>
               <button
                 type="button"
                 className="mhz-md-tool-btn primary"
                 onClick={() => handleSwitchToWysiwyg(true)}
-                title="Review parsing rules and custom pattern mapping"
+                title="Review Parsing Rules & Pattern Mapping"
                 style={{
                   borderTopLeftRadius: 0,
                   borderBottomLeftRadius: 0,
@@ -2351,10 +2747,9 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
               type="button"
               className="mhz-md-tool-btn"
               onClick={() => handleRevertToPlainText()}
-              title="Apply formatting rules to clean and format current text"
+              title="Format as Plain Text (Apply formatting rules to clean current text)"
             >
               <FileText size={14} />
-              <span>Format as Plain Text</span>
             </button>
           )}
 
@@ -2362,10 +2757,9 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
             type="button"
             className="mhz-md-tool-btn"
             onClick={() => setRulesModalOpen(true)}
-            title="Configure MD → Plain Text Formatting Rules"
+            title="Text Export Rules (Configure MD to Plain Text formatting rules)"
           >
             <Sliders size={14} />
-            <span>Text Export Rules</span>
           </button>
         </div>
 
@@ -2546,6 +2940,41 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
             )}
           </button>
         </div>
+        </div>
+        {overflowButtons.length > 0 && (
+          <div className="mhz-md-toolbar-overflow-wrap">
+            <button
+              type="button"
+              className={`mhz-md-tool-btn mhz-md-toolbar-overflow-btn ${toolbarOverflowOpen ? 'active' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setToolbarOverflowOpen((v) => !v);
+              }}
+              title="More Tools"
+            >
+              ⋯
+            </button>
+            {toolbarOverflowOpen && (
+              <div className="mhz-md-toolbar-overflow-menu">
+                {overflowButtons.map((item, idx) => (
+                  <button
+                    key={`${item.label}_${idx}`}
+                    type="button"
+                    className={`mhz-md-toolbar-overflow-item ${item.active ? 'active' : ''}`}
+                    disabled={item.disabled}
+                    title={item.title}
+                    onClick={() => {
+                      setToolbarOverflowOpen(false);
+                      item.trigger();
+                    }}
+                  >
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 2.5 Floating Search & Replace Bar (Ctrl+F / Ctrl+H) */}
@@ -3154,6 +3583,23 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
+          {onDetachTab && (fileContextMenu.targetPath || filePath) && (
+            <button
+              type="button"
+              className="mhz-md-header-context-item"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                const tPath = fileContextMenu.targetPath || filePath;
+                const tName = fileContextMenu.targetName || fileName;
+                setFileContextMenu(null);
+                setFileComboOpen(false);
+                onDetachTab(tPath, tName);
+              }}
+            >
+              <ExternalLink size={14} className="icon" />
+              <span>Open in New Window</span>
+            </button>
+          )}
           <button
             type="button"
             className="mhz-md-header-context-item"
@@ -3172,6 +3618,22 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ initialFilePath 
             <Edit3 size={14} className="icon" />
             <span>Rename</span>
           </button>
+          {openTabs && openTabs.length > 1 && onCloseTab && fileContextMenu.targetKey && (
+            <button
+              type="button"
+              className="mhz-md-header-context-item danger"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                const k = fileContextMenu.targetKey!;
+                setFileContextMenu(null);
+                setFileComboOpen(false);
+                onCloseTab(k);
+              }}
+            >
+              <X size={14} className="icon" />
+              <span>Close from Window</span>
+            </button>
+          )}
         </div>
       )}
 

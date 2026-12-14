@@ -102,13 +102,19 @@ const hashPathString = (str: string): string => {
   return Math.abs(hash).toString(16);
 };
 
-export const openPdfInWindow = async (file: PdfFile) => {
-  // Rust 백엔드의 예열된(Pre-warmed) PDF 뷰어 윈도우 우선 재사용
+export const openPdfInWindow = async (
+  file: PdfFile,
+  options?: { forceNewWindow?: boolean }
+) => {
+  const forceNewWindow = Boolean(options?.forceNewWindow);
+
+  // Rust 백엔드의 활성/예열된(Pre-warmed) PDF 뷰어 윈도우 재사용 (forceNewWindow가 true면 별도 새 창 생성)
   if (file.path) {
     try {
       await invoke('open_pdf_viewer_window', {
         pdfPath: file.path,
         title: file.name,
+        forceNewWindow,
       });
       return;
     } catch (err) {
@@ -118,7 +124,9 @@ export const openPdfInWindow = async (file: PdfFile) => {
 
   const cleanKey = (file.path || file.name).replace(/[^a-zA-Z0-9-_]/g, '').slice(-16);
   const pathHash = hashPathString(file.path || file.name);
-  const windowLabel = `pdf-viewer-${cleanKey || 'doc'}-${pathHash}`;
+  const windowLabel = forceNewWindow
+    ? `pdf-viewer-${Date.now()}-${pathHash}`
+    : `pdf-viewer-${cleanKey || 'doc'}-${pathHash}`;
 
   try {
     const existingWin = await WebviewWindow.getByLabel(windowLabel);

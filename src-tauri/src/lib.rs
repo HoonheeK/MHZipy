@@ -2357,6 +2357,11 @@ fn standby_pdf_window_slot() -> &'static std::sync::Mutex<Option<String>> {
     SLOT.get_or_init(|| std::sync::Mutex::new(None))
 }
 
+fn active_pdf_window_slot() -> &'static std::sync::Mutex<Option<String>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 fn normalize_pdf_key(pdf_path: &str) -> String {
     let trimmed = pdf_path.trim().trim_matches('"');
     std::fs::canonicalize(trimmed)
@@ -2749,6 +2754,15 @@ fn allow_single_instance_uipi() {
 /// PDF 뷰어 윈도우를 생성하거나 예열된(Pre-warmed) 윈도우를 즉시 활성화하는 헬퍼 함수.
 /// 초기 실행 시와 single-instance 콜백 양쪽에서 재사용됩니다.
 fn open_pdf_viewer(app: &AppHandle, pdf_path: &str, pdf_title: Option<&str>) {
+    open_pdf_viewer_ex(app, pdf_path, pdf_title, false);
+}
+
+fn open_pdf_viewer_ex(
+    app: &AppHandle,
+    pdf_path: &str,
+    pdf_title: Option<&str>,
+    force_new_window: bool,
+) {
     let clean_path = pdf_path.trim().trim_matches('"').to_string();
     if clean_path.is_empty() {
         return;
@@ -2764,20 +2778,82 @@ fn open_pdf_viewer(app: &AppHandle, pdf_path: &str, pdf_title: Option<&str>) {
     };
 
     let norm_key = normalize_pdf_key(&clean_path);
+    let escaped_path = clean_path.replace('\\', "\\\\").replace('\'', "\\'");
+    let escaped_title = title.replace('\\', "\\\\").replace('\'', "\\'");
+    let eval_load_script = format!(
+        "window.__PDF_PATH__ = '{}'; if (typeof window.__loadPdfInPrewarmedWindow === 'function') {{ window.__loadPdfInPrewarmedWindow('{}', '{}'); }} else {{ window.__PENDING_PREWARM_PDF__ = {{ path: '{}', title: '{}' }}; }}",
+        escaped_path, escaped_path, escaped_title, escaped_path, escaped_title
+    );
 
-    // 1. 이미 동일한 PDF 파일이 열려 있는 윈도우가 있으면 즉시 포커스만 이동
-    if let Ok(mut map) = open_pdf_windows_map().lock() {
-        if let Some(existing_label) = map.get(&norm_key).cloned() {
-            if let Some(existing_win) = app.get_webview_window(&existing_label) {
-                focus_webview_window(&existing_win);
-                return;
-            } else {
-                map.remove(&norm_key);
+    if !force_new_window {
+        // 1. 이미 동일한 PDF 파일이 열려 있는 윈도우가 있으면 해당 윈도우로 전환 및 활성화
+        if let Ok(mut map) = open_pdf_windows_map().lock() {
+            if let Some(existing_label) = map.get(&norm_key).cloned() {
+                if let Some(existing_win) = app.get_webview_window(&existing_label) {
+                    if let Ok(mut active) = active_pdf_window_slot().lock() {
+                        *active = Some(existing_label);
+                    }
+                    let _ = existing_win.set_title(&title);
+                    focus_webview_window(&existing_win);
+                    let _ = existing_win.eval(&eval_load_script);
+                    return;
+                } else {
+                    map.remove(&norm_key);
+                }
             }
+        }
+
+        // 2. 이미 열려 있는 활성 PDFViewer 윈도우가 있으면 새 창을 띄우지 않고 동일 창의 Combobox에 추가/전환
+        let standby_label = standby_pdf_window_slot()
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+
+        let mut reuse_candidate: Option<(String, tauri::WebviewWindow)> = None;
+        if let Ok(active_guard) = active_pdf_window_slot().lock() {
+            if let Some(ref lbl) = *active_guard {
+                if standby_label.as_deref() != Some(lbl.as_str()) {
+                    if let Some(win) = app.get_webview_window(lbl) {
+                        reuse_candidate = Some((lbl.clone(), win));
+                    }
+                }
+            }
+        }
+        if reuse_candidate.is_none() {
+            if let Ok(mut map) = open_pdf_windows_map().lock() {
+                let mut dead_keys = Vec::new();
+                for (k, lbl) in map.iter() {
+                    if standby_label.as_deref() == Some(lbl.as_str()) {
+                        continue;
+                    }
+                    if let Some(win) = app.get_webview_window(lbl) {
+                        reuse_candidate = Some((lbl.clone(), win));
+                        break;
+                    } else {
+                        dead_keys.push(k.clone());
+                    }
+                }
+                for dk in dead_keys {
+                    map.remove(&dk);
+                }
+            }
+        }
+
+        if let Some((label, win)) = reuse_candidate {
+            if let Ok(mut map) = open_pdf_windows_map().lock() {
+                map.insert(norm_key, label.clone());
+            }
+            if let Ok(mut active) = active_pdf_window_slot().lock() {
+                *active = Some(label);
+            }
+            let _ = win.set_title(&title);
+            focus_webview_window(&win);
+            let _ = win.eval(&eval_load_script);
+            return;
         }
     }
 
-    // 2. 예열된(Pre-warmed) 대기 윈도우가 있으면 WebView2 재생성 없이 즉시 표시 및 로드
+    // 3. 예열된(Pre-warmed) 대기 윈도우가 있으면 WebView2 재생성 없이 즉시 표시 및 로드
     let standby_win = standby_pdf_window_slot()
         .lock()
         .ok()
@@ -2786,26 +2862,28 @@ fn open_pdf_viewer(app: &AppHandle, pdf_path: &str, pdf_title: Option<&str>) {
 
     if let Some((label, win)) = standby_win {
         if let Ok(mut map) = open_pdf_windows_map().lock() {
-            map.insert(norm_key, label);
+            map.insert(norm_key, label.clone());
+        }
+        if !force_new_window {
+            if let Ok(mut active) = active_pdf_window_slot().lock() {
+                *active = Some(label);
+            }
+        } else if let Ok(mut active) = active_pdf_window_slot().lock() {
+            if active.is_none() {
+                *active = Some(label);
+            }
         }
 
         let _ = win.set_title(&title);
         focus_webview_window(&win);
+        let _ = win.eval(&eval_load_script);
 
-        let escaped_path = clean_path.replace('\\', "\\\\").replace('\'', "\\'");
-        let escaped_title = title.replace('\\', "\\\\").replace('\'', "\\'");
-        let eval_script = format!(
-            "window.__PDF_PATH__ = '{}'; if (typeof window.__loadPdfInPrewarmedWindow === 'function') {{ window.__loadPdfInPrewarmedWindow('{}', '{}'); }} else {{ window.__PENDING_PREWARM_PDF__ = {{ path: '{}', title: '{}' }}; }}",
-            escaped_path, escaped_path, escaped_title, escaped_path, escaped_title
-        );
-        let _ = win.eval(&eval_script);
-
-        // 다음 PDF 더블클릭을 위해 새 대기 윈도우를 백그라운드에서 다시 예열
+        // 다음 PDF 실행을 위해 새 대기 윈도우를 백그라운드에서 다시 예열
         prewarm_pdf_viewer(app.clone());
         return;
     }
 
-    // 3. 예열된 윈도우가 아직 없는 경우: 메인 UI 스레드 데드락 방지를 위해 별도 스레드에서 생성
+    // 4. 예열된 윈도우가 아직 없는 경우: 메인 UI 스레드 데드락 방지를 위해 별도 스레드에서 생성
     let app_clone = app.clone();
     std::thread::spawn(move || {
         let init_script = format!(
@@ -2832,7 +2910,16 @@ fn open_pdf_viewer(app: &AppHandle, pdf_path: &str, pdf_title: Option<&str>) {
         {
             Ok(win) => {
                 if let Ok(mut map) = open_pdf_windows_map().lock() {
-                    map.insert(norm_key, window_label);
+                    map.insert(norm_key, window_label.clone());
+                }
+                if !force_new_window {
+                    if let Ok(mut active) = active_pdf_window_slot().lock() {
+                        *active = Some(window_label);
+                    }
+                } else if let Ok(mut active) = active_pdf_window_slot().lock() {
+                    if active.is_none() {
+                        *active = Some(window_label);
+                    }
                 }
                 focus_webview_window(&win);
                 println!("PDF viewer opened: {}", clean_path);
@@ -2846,8 +2933,13 @@ fn open_pdf_viewer(app: &AppHandle, pdf_path: &str, pdf_title: Option<&str>) {
 
 /// 프론트엔드 탐색기에서도 예열된(Pre-warmed) PDF 뷰어 윈도우를 재사용할 수 있도록 노출한 커맨드
 #[tauri::command]
-fn open_pdf_viewer_window(app: AppHandle, pdf_path: String, title: Option<String>) {
-    open_pdf_viewer(&app, &pdf_path, title.as_deref());
+fn open_pdf_viewer_window(
+    app: AppHandle,
+    pdf_path: String,
+    title: Option<String>,
+    force_new_window: Option<bool>,
+) {
+    open_pdf_viewer_ex(&app, &pdf_path, title.as_deref(), force_new_window.unwrap_or(false));
 }
 
 fn sanitize_window_label(s: &str) -> String {
@@ -2862,7 +2954,29 @@ fn sanitize_window_label(s: &str) -> String {
         .collect()
 }
 
+static MD_EDITOR_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn open_md_windows_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn active_md_window_slot() -> &'static std::sync::Mutex<Option<String>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
 fn open_markdown_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>) {
+    open_markdown_viewer_ex(app, file_path, file_title, false);
+}
+
+fn open_markdown_viewer_ex(
+    app: &AppHandle,
+    file_path: &str,
+    file_title: Option<&str>,
+    force_new_window: bool,
+) {
     let clean_path = file_path.trim().trim_matches('"').to_string();
     if clean_path.is_empty() {
         return;
@@ -2875,12 +2989,77 @@ fn open_markdown_viewer(app: &AppHandle, file_path: &str, file_title: Option<&st
             .to_string_lossy()
             .into_owned(),
     };
-    let window_label = format!("md-editor-{}", sanitize_window_label(&clean_path));
 
-    if let Some(existing_win) = app.get_webview_window(&window_label) {
-        focus_webview_window(&existing_win);
-        return;
+    let norm_key = normalize_pdf_key(&clean_path);
+
+    if !force_new_window {
+        // 1. 이미 해당 파일이 열려 있는 Markdown Editor 윈도우가 있으면 포커스 및 전환
+        if let Ok(mut map) = open_md_windows_map().lock() {
+            if let Some(existing_label) = map.get(&norm_key).cloned() {
+                if let Some(existing_win) = app.get_webview_window(&existing_label) {
+                    if let Ok(mut active) = active_md_window_slot().lock() {
+                        *active = Some(existing_label.clone());
+                    }
+                    let _ = existing_win.set_title(&format!("{} - MHZipy Markdown Editor", title));
+                    focus_webview_window(&existing_win);
+                    let _ = app.emit_to(
+                        &existing_label,
+                        "mhz-md-open-file",
+                        serde_json::json!({ "path": clean_path, "name": title }),
+                    );
+                    return;
+                } else {
+                    map.remove(&norm_key);
+                }
+            }
+        }
+
+        // 2. 이미 열려 있는 활성 Markdown Editor 윈도우가 있으면 동일 창에 탭 추가/전환
+        let mut reuse_candidate: Option<(String, tauri::WebviewWindow)> = None;
+        if let Ok(active_guard) = active_md_window_slot().lock() {
+            if let Some(ref lbl) = *active_guard {
+                if let Some(win) = app.get_webview_window(lbl) {
+                    reuse_candidate = Some((lbl.clone(), win));
+                }
+            }
+        }
+        if reuse_candidate.is_none() {
+            if let Ok(mut map) = open_md_windows_map().lock() {
+                let mut dead_keys = Vec::new();
+                for (k, lbl) in map.iter() {
+                    if let Some(win) = app.get_webview_window(lbl) {
+                        reuse_candidate = Some((lbl.clone(), win));
+                        break;
+                    } else {
+                        dead_keys.push(k.clone());
+                    }
+                }
+                for dk in dead_keys {
+                    map.remove(&dk);
+                }
+            }
+        }
+
+        if let Some((label, win)) = reuse_candidate {
+            if let Ok(mut map) = open_md_windows_map().lock() {
+                map.insert(norm_key, label.clone());
+            }
+            if let Ok(mut active) = active_md_window_slot().lock() {
+                *active = Some(label.clone());
+            }
+            let _ = win.set_title(&format!("{} - MHZipy Markdown Editor", title));
+            focus_webview_window(&win);
+            let _ = app.emit_to(
+                &label,
+                "mhz-md-open-file",
+                serde_json::json!({ "path": clean_path, "name": title }),
+            );
+            return;
+        }
     }
+
+    let count = MD_EDITOR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let window_label = format!("md-editor-{}", count);
 
     let app_clone = app.clone();
     std::thread::spawn(move || {
@@ -2910,12 +3089,34 @@ fn open_markdown_viewer(app: &AppHandle, file_path: &str, file_title: Option<&st
         .build()
         {
             Ok(win) => {
+                if let Ok(mut map) = open_md_windows_map().lock() {
+                    map.insert(norm_key, window_label.clone());
+                }
+                if !force_new_window {
+                    if let Ok(mut active) = active_md_window_slot().lock() {
+                        *active = Some(window_label);
+                    }
+                } else if let Ok(mut active) = active_md_window_slot().lock() {
+                    if active.is_none() {
+                        *active = Some(window_label);
+                    }
+                }
                 focus_webview_window(&win);
                 println!("Markdown editor opened: {}", clean_path);
             }
             Err(e) => eprintln!("Failed to open Markdown Editor window: {}", e),
         }
     });
+}
+
+#[tauri::command]
+fn open_markdown_editor_window(
+    app: AppHandle,
+    file_path: String,
+    title: Option<String>,
+    force_new_window: Option<bool>,
+) {
+    open_markdown_viewer_ex(&app, &file_path, title.as_deref(), force_new_window.unwrap_or(false));
 }
 
 fn open_image_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>) {
@@ -6276,6 +6477,7 @@ pub fn run() {
             get_system_printers,
             open_printer_properties,
             open_pdf_viewer_window,
+            open_markdown_editor_window,
             take_pending_cli_navigation,
             open_pdf_print_dialog,
             execute_webview_print,

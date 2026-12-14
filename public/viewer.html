@@ -40,17 +40,238 @@
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
-            max-width: 200px;
+            max-width: clamp(80px, 24vw, 210px);
+        }
+        /* Header Open-PDF Combobox & Right-Click Context Menu */
+        .pdf-file-combobox {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            -webkit-app-region: no-drag;
+        }
+        .pdf-file-combo-btn {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #f8fafc;
+            border-radius: 6px;
+            height: 28px;
+            padding: 0 9px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            max-width: 280px;
+            box-sizing: border-box;
+            transition: all 0.15s ease;
+        }
+        .pdf-file-combo-btn:hover,
+        .pdf-file-combo-btn.open {
+            background: rgba(255, 255, 255, 0.14);
+            border-color: rgba(56, 189, 248, 0.5);
+        }
+        .pdf-file-combo-count {
+            background: #2563eb;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 700;
+            padding: 1px 5px;
+            border-radius: 999px;
+            line-height: 1.2;
+            flex-shrink: 0;
+        }
+        .pdf-file-combo-caret {
+            font-size: 10px;
+            color: #94a3b8;
+            flex-shrink: 0;
+        }
+        .pdf-file-combo-menu {
+            position: fixed;
+            top: 42px;
+            left: 14px;
+            min-width: 280px;
+            max-width: 440px;
+            max-height: 360px;
+            overflow-y: auto;
+            background: rgba(15, 23, 42, 0.98);
+            backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 8px;
+            box-shadow: 0 14px 32px rgba(0, 0, 0, 0.65);
+            padding: 4px;
+            display: none;
+            flex-direction: column;
+            gap: 2px;
+            z-index: 3200;
+            -webkit-app-region: no-drag;
+        }
+        .pdf-file-combo-menu.open {
+            display: flex;
+        }
+        .pdf-file-combo-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 9px;
+            border-radius: 6px;
+            color: #e2e8f0;
+            font-size: 12.5px;
+            cursor: pointer;
+            transition: background-color 0.12s ease;
+        }
+        .pdf-file-combo-item:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: #ffffff;
+        }
+        .pdf-file-combo-item.active {
+            background: rgba(37, 99, 235, 0.3);
+            color: #ffffff;
+            font-weight: 600;
+        }
+        .pdf-file-combo-item-name {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .pdf-file-combo-item-page {
+            font-size: 10.5px;
+            color: #94a3b8;
+            background: rgba(255, 255, 255, 0.08);
+            padding: 1px 6px;
+            border-radius: 4px;
+            flex-shrink: 0;
+        }
+        .pdf-file-combo-item.active .pdf-file-combo-item-page {
+            background: rgba(56, 189, 248, 0.25);
+            color: #7dd3fc;
+        }
+        .pdf-file-combo-item-close {
+            background: transparent;
+            border: none;
+            color: #94a3b8;
+            font-size: 11px;
+            padding: 2px 4px;
+            border-radius: 4px;
+            cursor: pointer;
+            line-height: 1;
+            flex-shrink: 0;
+        }
+        .pdf-file-combo-item-close:hover {
+            background: rgba(239, 68, 68, 0.25);
+            color: #fca5a5;
+        }
+        #pdf-file-context-menu {
+            display: none;
+            position: fixed;
+            z-index: 3500;
+            background: rgba(15, 23, 42, 0.98);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 8px;
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+            padding: 4px;
+            min-width: 195px;
+            user-select: none;
+        }
+        .pdf-file-ctx-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            text-align: left;
+            padding: 7px 11px;
+            background: transparent;
+            border: none;
+            border-radius: 5px;
+            color: #e2e8f0;
+            font-size: 12.5px;
+            font-weight: 500;
+            cursor: pointer;
+            box-sizing: border-box;
+            transition: background-color 0.12s ease, color 0.12s ease;
+        }
+        .pdf-file-ctx-item:hover {
+            background: rgba(255, 255, 255, 0.12);
+            color: #ffffff;
+        }
+        .pdf-file-ctx-item.danger:hover {
+            background: rgba(239, 68, 68, 0.22);
+            color: #fca5a5;
+        }
+        .pdf-file-ctx-sep {
+            height: 1px;
+            background: rgba(255, 255, 255, 0.1);
+            margin: 4px 0;
         }
         
-        /* Title Bar Feature Menu Toolbar */
+        /* Title Bar Feature Menu Toolbar (No scrollbar; overflows cleanly into ⋯ menu) */
         #pdf-header-toolbar {
             display: flex;
             align-items: center;
-            gap: 4px;
-            margin-left: 14px;
+            gap: 3px;
+            margin-left: 10px;
             -webkit-app-region: no-drag;
-            overflow-x: auto;
+            overflow: hidden;
+            min-width: 0;
+            flex-shrink: 1;
+        }
+        #pdf-header-toolbar .toolbar-overflow-hidden {
+            display: none !important;
+        }
+        #btn-toolbar-overflow {
+            display: none;
+            margin-left: 3px;
+            flex-shrink: 0;
+            -webkit-app-region: no-drag;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+        #pdf-toolbar-overflow-menu {
+            display: none;
+            position: fixed;
+            z-index: 3450;
+            background: rgba(15, 23, 42, 0.98);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 8px;
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+            padding: 4px;
+            min-width: 195px;
+            user-select: none;
+            -webkit-app-region: no-drag;
+            flex-direction: column;
+            gap: 2px;
+        }
+        #pdf-toolbar-overflow-menu.open {
+            display: flex;
+        }
+        .pdf-overflow-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            text-align: left;
+            padding: 7px 10px;
+            background: transparent;
+            border: none;
+            border-radius: 5px;
+            color: #e2e8f0;
+            font-size: 12.5px;
+            font-weight: 500;
+            cursor: pointer;
+            box-sizing: border-box;
+            transition: background-color 0.12s ease, color 0.12s ease;
+        }
+        .pdf-overflow-item:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.12);
+            color: #ffffff;
+        }
+        .pdf-overflow-item:disabled {
+            opacity: 0.35;
+            cursor: not-allowed;
         }
         .pdf-tool-btn {
             background: rgba(255, 255, 255, 0.05);
@@ -336,8 +557,331 @@
         }
         #sidebar-resizer:hover, #sidebar-resizer.active { background-color: #bbb; }
 
-        /* Main Content */
-        #main-container { flex: 1; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+        /* Main Content & Split Panes */
+        #viewer-panes-container {
+            flex: 1;
+            display: flex;
+            flex-direction: row;
+            min-width: 0;
+            min-height: 0;
+            overflow: hidden;
+            position: relative;
+        }
+        #viewer-panes-container.split-vertical {
+            flex-direction: row;
+        }
+        #viewer-panes-container.split-horizontal {
+            flex-direction: column;
+        }
+        #main-container { flex: 1; position: relative; overflow: hidden; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+        #split-pane-resizer {
+            display: none;
+            background: #1e293b;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            flex-shrink: 0;
+            z-index: 25;
+            transition: background-color 0.15s ease;
+        }
+        #split-pane-resizer:hover,
+        #split-pane-resizer.active {
+            background: #38bdf8;
+        }
+        #viewer-panes-container.split-vertical #split-pane-resizer {
+            display: block;
+            width: 5px;
+            cursor: col-resize;
+        }
+        #viewer-panes-container.split-horizontal #split-pane-resizer {
+            display: block;
+            height: 5px;
+            cursor: row-resize;
+        }
+        #secondary-pane {
+            display: none;
+            flex: 1;
+            position: relative;
+            overflow: hidden;
+            flex-direction: column;
+            min-width: 0;
+            min-height: 0;
+            background: #525659;
+        }
+        #viewer-panes-container.split-vertical #secondary-pane,
+        #viewer-panes-container.split-horizontal #secondary-pane {
+            display: flex;
+        }
+        #secondary-pane-header {
+            height: 34px;
+            background: #111827;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 8px;
+            gap: 6px;
+            color: #e2e8f0;
+            font-size: 12px;
+            flex-shrink: 0;
+            user-select: none;
+        }
+        .sec-header-left {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            flex: 1;
+        }
+        #secondary-drag-handle {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 2px 5px;
+            border-radius: 4px;
+            background: rgba(255, 255, 255, 0.06);
+            color: #94a3b8;
+            cursor: grab;
+            font-size: 12px;
+            flex-shrink: 0;
+        }
+        #secondary-drag-handle:hover {
+            background: rgba(255, 255, 255, 0.14);
+            color: #ffffff;
+        }
+        #secondary-drag-handle:active {
+            cursor: grabbing;
+        }
+        #secondary-file-select {
+            height: 24px;
+            max-width: 240px;
+            min-width: 110px;
+            padding: 0 6px;
+            background: rgba(255, 255, 255, 0.07);
+            color: #f8fafc;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 5px;
+            font-size: 12px;
+            font-weight: 500;
+            outline: none;
+            cursor: pointer;
+            text-overflow: ellipsis;
+        }
+        #secondary-file-select option {
+            background: #0f172a;
+            color: #f8fafc;
+        }
+        .sec-header-controls {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+        .sec-tool-btn {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #cbd5e1;
+            height: 24px;
+            min-width: 24px;
+            padding: 0 6px;
+            border-radius: 4px;
+            font-size: 11.5px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.12s ease;
+        }
+        .sec-tool-btn:hover {
+            background: rgba(255, 255, 255, 0.15);
+            color: #ffffff;
+        }
+        #secondary-page-info {
+            font-size: 11px;
+            color: #94a3b8;
+            padding: 0 4px;
+            white-space: nowrap;
+        }
+        #secondary-scroll-container {
+            flex: 1;
+            overflow: auto;
+            padding: 20px;
+            position: relative;
+            box-sizing: border-box;
+        }
+        #secondary-viewer-content {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 20px;
+            margin: 0 auto;
+            width: max-content;
+            min-width: 100%;
+        }
+        .sec-page-wrapper {
+            position: relative;
+            flex-shrink: 0;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.45);
+            background: #ffffff;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .sec-page-wrapper canvas {
+            display: block;
+        }
+        #secondary-loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #e2e8f0;
+            font-size: 13.5px;
+            pointer-events: none;
+            display: none;
+        }
+        .pane-drop-overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(37, 99, 235, 0.18);
+            border: 2.5px dashed #38bdf8;
+            box-sizing: border-box;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 200;
+            pointer-events: none;
+        }
+        .pane-drop-overlay.active {
+            display: flex;
+        }
+        .pane-drop-badge {
+            background: rgba(15, 23, 42, 0.92);
+            color: #7dd3fc;
+            border: 1px solid rgba(56, 189, 248, 0.5);
+            border-radius: 8px;
+            padding: 10px 18px;
+            font-size: 13px;
+            font-weight: 600;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        }
+        /* Header Split Dropdown Menu */
+        #pdf-split-menu {
+            display: none;
+            position: fixed;
+            z-index: 3400;
+            background: rgba(15, 23, 42, 0.98);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            border-radius: 8px;
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
+            padding: 4px;
+            min-width: 175px;
+            user-select: none;
+            -webkit-app-region: no-drag;
+        }
+        #pdf-split-menu.open {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .pdf-split-menu-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            text-align: left;
+            padding: 7px 10px;
+            background: transparent;
+            border: none;
+            border-radius: 5px;
+            color: #e2e8f0;
+            font-size: 12.5px;
+            font-weight: 500;
+            cursor: pointer;
+            box-sizing: border-box;
+            transition: background-color 0.12s ease, color 0.12s ease;
+        }
+        .pdf-split-menu-item:hover {
+            background: rgba(255, 255, 255, 0.12);
+            color: #ffffff;
+        }
+        .pdf-split-menu-item.active {
+            background: rgba(37, 99, 235, 0.32);
+            color: #7dd3fc;
+            font-weight: 600;
+        }
+        #btn-split-pdf.split-active,
+        #btn-split-sync.sync-active {
+            background: #2563eb;
+            border-color: #3b82f6;
+            color: #ffffff;
+        }
+        #secondary-viewer-iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+            display: block;
+            background: #525659;
+        }
+        body.embed-split-pane #pdf-custom-header,
+        body.embed-split-pane #app-container,
+        body.embed-split-pane #pdf-status-bar {
+            width: 100%;
+        }
+        body.embed-split-pane #pdf-custom-header,
+        body.embed-split-pane #pdf-header-left,
+        body.embed-split-pane #pdf-header-drag-spacer {
+            -webkit-app-region: no-drag !important;
+            cursor: default !important;
+        }
+        body.embed-split-pane #pdf-window-controls,
+        body.embed-split-pane #btn-split-pdf,
+        body.embed-split-pane #btn-split-sync,
+        body.embed-split-pane #sep-split-pdf {
+            display: none !important;
+        }
+        body.embed-split-vertical #pdf-custom-header {
+            padding-right: 112px;
+        }
+        body.embed-split-vertical #pdf-status-bar {
+            display: none;
+        }
+        body.embed-split-vertical #app-container {
+            height: calc(100vh - 40px);
+        }
+        /* Vertical Split: Left & Right headers aligned on the exact same top row (y=0..40px) */
+        body.split-vertical-mode #pdf-custom-header {
+            width: var(--split-left-width, 50%);
+        }
+        body.split-vertical-mode #app-container {
+            width: var(--split-left-width, 50%);
+        }
+        body.split-vertical-mode #pdf-window-controls {
+            position: fixed;
+            top: 0;
+            right: 0;
+            height: 40px;
+            padding: 0 8px;
+            background: #0f172a;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            box-sizing: border-box;
+            z-index: 4000;
+        }
+        body.split-vertical-mode #split-pane-resizer {
+            position: fixed;
+            top: 0;
+            bottom: 26px;
+            left: var(--split-left-width, 50%);
+            width: 5px;
+            z-index: 2200;
+        }
+        body.split-vertical-mode #secondary-pane {
+            position: fixed;
+            top: 0;
+            bottom: 26px;
+            left: calc(var(--split-left-width, 50%) + 5px);
+            right: 0;
+            width: auto;
+            z-index: 2100;
+        }
         #viewer-scroll-container {
             flex: 1;
             overflow: auto;
@@ -1278,8 +1822,16 @@
                 <line x1="16" y1="17" x2="8" y2="17"></line>
                 <polyline points="10 9 9 9 8 9"></polyline>
             </svg>
-            <span id="pdf-header-filename">PDF Viewer</span>
+            <div id="pdf-file-combobox" class="pdf-file-combobox">
+                <button type="button" id="pdf-file-combo-btn" class="pdf-file-combo-btn" title="Switch open PDF (Right-click for options)">
+                    <span id="pdf-header-filename">PDF Viewer</span>
+                    <span id="pdf-file-combo-count" class="pdf-file-combo-count" style="display: none;"></span>
+                    <span class="pdf-file-combo-caret">▾</span>
+                </button>
+                <div id="pdf-file-combo-menu" class="pdf-file-combo-menu"></div>
+            </div>
         </div>
+        <div id="pdf-file-context-menu"></div>
 
         <!-- Title Bar Feature Menus (Icon-only with English tooltips) -->
         <div id="pdf-header-toolbar">
@@ -1310,11 +1862,36 @@
             <button type="button" class="pdf-tool-btn" id="btn-bookmark-pdf" title="Bookmarks & Outline (Add and manage bookmarks)">
                 <span>🔖</span>
             </button>
+            <div class="pdf-header-sep" id="sep-split-pdf"></div>
+            <button type="button" class="pdf-tool-btn" id="btn-split-pdf" title="Split View (Vertical / Horizontal / Restore)">
+                <svg id="icon-split-single" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect></svg>
+                <svg id="icon-split-vertical" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="12" y1="4" x2="12" y2="20"></line></svg>
+                <svg id="icon-split-horizontal" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;"><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="3" y1="12" x2="21" y2="12"></line></svg>
+            </button>
+            <button type="button" class="pdf-tool-btn" id="btn-split-sync" title="Sync Zoom & Scroll (OFF)" style="display: none;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+            </button>
+            <div id="pdf-split-menu">
+                <button type="button" class="pdf-split-menu-item" id="btn-split-vertical">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="12" y1="4" x2="12" y2="20"></line></svg>
+                    <span>Vertical Split</span>
+                </button>
+                <button type="button" class="pdf-split-menu-item" id="btn-split-horizontal">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="3" y1="12" x2="21" y2="12"></line></svg>
+                    <span>Horizontal Split</span>
+                </button>
+                <button type="button" class="pdf-split-menu-item" id="btn-split-restore">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"></rect></svg>
+                    <span>Restore Single View</span>
+                </button>
+            </div>
             <div class="pdf-header-sep" id="sep-header-save" style="display: none;"></div>
             <button type="button" class="pdf-tool-btn" id="btn-header-save" title="Save Modified PDF (Ctrl+S)" style="display: none; width: auto; padding: 0 10px; gap: 5px; font-size: 12px; font-weight: 600; background: #059669; border-color: #10b981; color: #ffffff;">
                 <span>💾</span><span>Save</span>
             </button>
         </div>
+        <button type="button" class="pdf-tool-btn" id="btn-toolbar-overflow" title="More Tools">⋯</button>
+        <div id="pdf-toolbar-overflow-menu"></div>
 
         <div id="pdf-header-drag-spacer" data-tauri-drag-region title="Drag to move window, double-click to toggle maximize"></div>
         <div id="pdf-window-controls">
@@ -1356,7 +1933,11 @@
         </div>
         <div id="sidebar-resizer"></div>
         
+        <div id="viewer-panes-container">
         <div id="main-container">
+            <div id="primary-drop-overlay" class="pane-drop-overlay">
+                <div class="pane-drop-badge">Drop PDF here to view in Primary Pane</div>
+            </div>
             <div id="region-select-overlay">
                 <div id="region-select-box"></div>
             </div>
@@ -1405,6 +1986,16 @@
                 <button class="zoom-btn" id="zoom-controls-hide-btn" title="Hide Menu Bar" style="font-size: 11px; opacity: 0.75;">✕</button>
             </div>
             <button id="zoom-controls-restore-btn" title="Show Menu Bar">🛠️</button>
+        </div>
+
+        <div id="split-pane-resizer" title="Drag to resize split panes"></div>
+
+        <div id="secondary-pane">
+            <div id="secondary-drop-overlay" class="pane-drop-overlay">
+                <div class="pane-drop-badge">Drop PDF here to view in Secondary Pane</div>
+            </div>
+            <iframe id="secondary-viewer-iframe" title="Secondary PDF Viewer"></iframe>
+        </div>
         </div>
 
         <div id="context-menu">
@@ -2223,7 +2814,7 @@
             });
         }
 
-        async function renderPdf(fileUrl, title, storageId, directBytes = null) {
+        async function renderPdf(fileUrl, title, storageId, directBytes = null, restoreView = null) {
             const loadingEl = document.getElementById('loading');
             const container = document.getElementById('viewer-content');
 
@@ -2369,14 +2960,30 @@
                 // 북마크 로드
                 loadCustomBookmarks();
 
-                // 초기 페이지 표시
-                updatePageIndicator(1);
-                document.getElementById('total-pages').textContent = pdfDoc.numPages;
+                // 초기 페이지 및 확대/축소 상태 복원 (첫 페이지 깜빡임 없이 목표 페이지로 즉시 이동)
+                const totalPages = pdfDoc.numPages;
+                const targetPage = Math.max(1, Math.min(restoreView?.pageNum || 1, totalPages || 1));
+                document.getElementById('total-pages').textContent = totalPages;
 
-                // 기본 모드: 화면 폭에 맞춘 자동 확대/축소 (Fit to Width)
-                if (pdfDoc.numPages > 0) {
-                    await fitToWidth();
+                if (restoreView && restoreView.isFitWidth === false && typeof restoreView.scale === 'number' && restoreView.scale > 0) {
+                    isFitWidthMode = false;
+                    currentScale = Math.max(0.02, Math.min(restoreView.scale, 30.0));
+                    const zInput = document.getElementById('zoom-level');
+                    if (zInput) zInput.value = Math.round(currentScale * 100) + '%';
+                } else {
+                    isFitWidthMode = true;
+                    if (totalPages > 0) {
+                        await fitToWidth();
+                    }
                 }
+
+                if (targetPage > 1 || (restoreView && typeof restoreView.offsetRatio === 'number' && restoreView.offsetRatio > 0)) {
+                    _zoomScrollRestore = {
+                        pageNum: targetPage,
+                        offsetRatio: (restoreView && typeof restoreView.offsetRatio === 'number') ? restoreView.offsetRatio : 0,
+                    };
+                }
+                updatePageIndicator(targetPage);
 
                 await renderPages();
 
@@ -3586,6 +4193,9 @@
                         _printSyncChannel.postMessage({ type: 'current-page', pageNum: cur });
                     } catch (e) {}
                 }
+                if (typeof window.__onPdfPageChanged === 'function') {
+                    window.__onPdfPageChanged(cur);
+                }
             }
 
             // 썸네일 활성 상태 업데이트
@@ -3788,6 +4398,9 @@
             currentScale = newScale;
             document.getElementById('zoom-level').value = Math.round(currentScale * 100) + '%';
             await renderPages();
+            if (typeof window.__notifyZoomChanged === 'function') {
+                window.__notifyZoomChanged(currentScale, false);
+            }
         }
 
         // --- 사이드바 리사이징 ---
@@ -4613,6 +5226,9 @@
                 isFitWidthMode = true;
                 await fitToWidth();
                 await renderPages();
+                if (typeof window.__notifyZoomChanged === 'function') {
+                    window.__notifyZoomChanged(currentScale, true);
+                }
             };
         }
 
@@ -4773,17 +5389,48 @@
 
         // URL 파라미터 또는 전역 변수에서 데이터 읽기
         const params = new URLSearchParams(window.location.search);
+        const isEmbedSplitPane = params.get('embed') === '1';
+        const embedSplitDir = params.get('splitDir') || '';
+        if (isEmbedSplitPane) {
+            document.body.classList.add('embed-split-pane');
+            if (embedSplitDir === 'vertical') {
+                document.body.classList.add('embed-split-vertical');
+            }
+        }
         const fileUrl = params.get('file');
         const storageId = params.get('storageId');
         let pdfPath = params.get('pdfPath') || window.__PDF_PATH__;
         let title = params.get('title') || document.title;
+
+        function getStartupRestoreView(p) {
+            if (!p) return null;
+            try {
+                const raw = localStorage.getItem('mhzipy_pdf_reading_pages_v1');
+                if (!raw) return null;
+                const map = JSON.parse(raw);
+                const key = p.trim().replace(/\\/g, '/').toLowerCase();
+                const entry = map && map[key];
+                if (typeof entry === 'number') {
+                    return { pageNum: Math.max(1, entry), scale: null, isFitWidth: true, offsetRatio: 0 };
+                }
+                if (entry && typeof entry === 'object') {
+                    return {
+                        pageNum: Math.max(1, parseInt(entry.pageNum, 10) || 1),
+                        scale: (typeof entry.scale === 'number' && entry.scale > 0) ? entry.scale : null,
+                        isFitWidth: entry.isFitWidth !== false,
+                        offsetRatio: (typeof entry.offsetRatio === 'number' && entry.offsetRatio >= 0) ? entry.offsetRatio : 0,
+                    };
+                }
+            } catch (_) {}
+            return null;
+        }
 
         if (window.__PDF_BASE64__) {
             renderPdf(null, title, null);
         } else if (pdfPath) {
             const isWindows = navigator.userAgent.includes('Windows');
             const customUrl = (isWindows ? "http://pdf-data.localhost/" : "pdf-data://localhost/") + encodeURIComponent(pdfPath);
-            renderPdf(customUrl, title, null);
+            renderPdf(customUrl, title, null, null, getStartupRestoreView(pdfPath));
         } else if (fileUrl || storageId) {
             renderPdf(fileUrl, title, storageId);
         }
@@ -4893,8 +5540,370 @@
             };
             applyPdfPathToUI(pdfPath, title);
 
-            window.__loadPdfInPrewarmedWindow = (newPdfPath, newTitle) => {
-                applyPdfPathToUI(newPdfPath, newTitle);
+            // ====================================================
+            // Multi-PDF Single-Window Combobox, View State Memory (Page+Zoom), Split View & Drag-Drop
+            // ====================================================
+            const PDF_PAGE_MEMORY_KEY = 'mhzipy_pdf_reading_pages_v1';
+            const openPdfTabs = []; // { key, path, title, pageNum, scale, isFitWidth, offsetRatio }
+            let activePdfTabKey = '';
+            let splitMode = 'none'; // 'none' | 'vertical' | 'horizontal'
+            let secondaryPdfTabKey = '';
+            let splitRatio = 0.5;
+
+            function normalizePdfTabKey(p) {
+                return (p || '').trim().replace(/\\/g, '/').toLowerCase();
+            }
+
+            function getFileNameFromPath(p, fallbackTitle) {
+                if (p) {
+                    const parts = p.split(/[/\\]/);
+                    if (parts.length > 0 && parts[parts.length - 1]) {
+                        return parts[parts.length - 1];
+                    }
+                }
+                return fallbackTitle || 'PDF Viewer';
+            }
+
+            function loadPersistedViewMap() {
+                try {
+                    const raw = localStorage.getItem(PDF_PAGE_MEMORY_KEY);
+                    if (raw) {
+                        const parsed = JSON.parse(raw);
+                        if (parsed && typeof parsed === 'object') return parsed;
+                    }
+                } catch (_) {}
+                return {};
+            }
+
+            function savePersistedViewState(key, viewState) {
+                if (!key || !viewState) return;
+                try {
+                    const map = loadPersistedViewMap();
+                    map[key] = {
+                        pageNum: Math.max(1, parseInt(viewState.pageNum, 10) || 1),
+                        scale: (typeof viewState.scale === 'number' && viewState.scale > 0) ? viewState.scale : null,
+                        isFitWidth: viewState.isFitWidth !== false,
+                        offsetRatio: (typeof viewState.offsetRatio === 'number' && viewState.offsetRatio >= 0)
+                            ? Math.min(0.95, Math.max(0, viewState.offsetRatio))
+                            : 0,
+                    };
+                    const keys = Object.keys(map);
+                    if (keys.length > 200) {
+                        for (const oldKey of keys.slice(0, keys.length - 200)) {
+                            delete map[oldKey];
+                        }
+                    }
+                    localStorage.setItem(PDF_PAGE_MEMORY_KEY, JSON.stringify(map));
+                } catch (_) {}
+            }
+
+            function getPersistedViewState(key) {
+                const def = { pageNum: 1, scale: null, isFitWidth: true, offsetRatio: 0 };
+                if (!key) return def;
+                const map = loadPersistedViewMap();
+                const entry = map[key];
+                if (typeof entry === 'number') {
+                    return { ...def, pageNum: Math.max(1, entry) };
+                }
+                if (entry && typeof entry === 'object') {
+                    return {
+                        pageNum: Math.max(1, parseInt(entry.pageNum, 10) || 1),
+                        scale: (typeof entry.scale === 'number' && entry.scale > 0) ? entry.scale : null,
+                        isFitWidth: entry.isFitWidth !== false,
+                        offsetRatio: (typeof entry.offsetRatio === 'number' && entry.offsetRatio >= 0) ? entry.offsetRatio : 0,
+                    };
+                }
+                return def;
+            }
+
+            function getCurrentDisplayedPageNum() {
+                const el = document.getElementById('current-page');
+                const parsed = parseInt(el?.textContent || '', 10);
+                if (Number.isFinite(parsed) && parsed >= 1) return parsed;
+                if (typeof selectedPageNum === 'number' && selectedPageNum >= 1) return selectedPageNum;
+                return 1;
+            }
+
+            function getCurrentPageOffsetRatio(pageNum) {
+                const scrollEl = document.getElementById('viewer-scroll-container');
+                const pageEl = document.getElementById(`page-${pageNum}`);
+                if (!scrollEl || !pageEl || pageEl.offsetHeight <= 0) return 0;
+                const rel = (scrollEl.scrollTop - (pageEl.offsetTop - scrollEl.offsetTop)) / pageEl.offsetHeight;
+                return Math.max(0, Math.min(0.95, rel));
+            }
+
+            function saveCurrentPdfReadingState() {
+                if (!activePdfTabKey) return;
+                const tab = openPdfTabs.find(t => t.key === activePdfTabKey);
+                if (!tab) return;
+                const curPage = getCurrentDisplayedPageNum();
+                const offsetRatio = getCurrentPageOffsetRatio(curPage);
+                tab.pageNum = curPage;
+                tab.scale = (typeof currentScale === 'number' && currentScale > 0) ? currentScale : tab.scale;
+                tab.isFitWidth = Boolean(isFitWidthMode);
+                tab.offsetRatio = offsetRatio;
+                savePersistedViewState(tab.key, tab);
+            }
+
+            window.__onPdfPageChanged = (curPage) => {
+                if (!activePdfTabKey || !curPage || curPage < 1) return;
+                const tab = openPdfTabs.find(t => t.key === activePdfTabKey);
+                if (tab) {
+                    tab.pageNum = curPage;
+                    tab.scale = (typeof currentScale === 'number' && currentScale > 0) ? currentScale : tab.scale;
+                    tab.isFitWidth = Boolean(isFitWidthMode);
+                    tab.offsetRatio = getCurrentPageOffsetRatio(curPage);
+                    savePersistedViewState(tab.key, tab);
+                }
+            };
+
+            const comboBtn = document.getElementById('pdf-file-combo-btn');
+            const comboMenu = document.getElementById('pdf-file-combo-menu');
+            const comboCount = document.getElementById('pdf-file-combo-count');
+            const fileCtxMenu = document.getElementById('pdf-file-context-menu');
+
+            function closePdfComboMenu() {
+                comboMenu?.classList.remove('open');
+                comboBtn?.classList.remove('open');
+            }
+
+            function closePdfFileContextMenu() {
+                if (fileCtxMenu) fileCtxMenu.style.display = 'none';
+            }
+
+            function openPdfInSeparateWindow(targetPath, targetTitle) {
+                if (!targetPath) return;
+                const invoke = getTauriInvoke();
+                if (invoke) {
+                    invoke('open_pdf_viewer_window', {
+                        pdfPath: targetPath,
+                        title: targetTitle || getFileNameFromPath(targetPath),
+                        forceNewWindow: true,
+                    }).catch((err) => {
+                        console.error('Failed to open PDF in new window:', err);
+                        showToast('Failed to open PDF in new window.', '⚠️', 2500);
+                    });
+                }
+            }
+
+            function showPdfFileContextMenu(clientX, clientY, targetTab) {
+                if (!fileCtxMenu || !targetTab || !targetTab.path) return;
+                fileCtxMenu.innerHTML = '';
+
+                const openNewBtn = document.createElement('button');
+                openNewBtn.type = 'button';
+                openNewBtn.className = 'pdf-file-ctx-item';
+                openNewBtn.innerHTML = '<span>🪟</span><span>Open in New Window</span>';
+                openNewBtn.onclick = () => {
+                    closePdfFileContextMenu();
+                    closePdfComboMenu();
+                    saveCurrentPdfReadingState();
+                    openPdfInSeparateWindow(targetTab.path, targetTab.title);
+                    if (openPdfTabs.length > 1) {
+                        closePdfTab(targetTab.key);
+                    }
+                };
+                fileCtxMenu.appendChild(openNewBtn);
+
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.className = 'pdf-file-ctx-item';
+                copyBtn.innerHTML = '<span>📋</span><span>Copy File Path</span>';
+                copyBtn.onclick = async () => {
+                    closePdfFileContextMenu();
+                    try {
+                        await navigator.clipboard.writeText(targetTab.path);
+                        showToast('File path copied to clipboard!', '📋', 2000);
+                    } catch (_) {}
+                };
+                fileCtxMenu.appendChild(copyBtn);
+
+                if (openPdfTabs.length > 1) {
+                    const sep = document.createElement('div');
+                    sep.className = 'pdf-file-ctx-sep';
+                    fileCtxMenu.appendChild(sep);
+
+                    const closeTabBtn = document.createElement('button');
+                    closeTabBtn.type = 'button';
+                    closeTabBtn.className = 'pdf-file-ctx-item danger';
+                    closeTabBtn.innerHTML = '<span>✕</span><span>Close from Window</span>';
+                    closeTabBtn.onclick = () => {
+                        closePdfFileContextMenu();
+                        closePdfTab(targetTab.key);
+                    };
+                    fileCtxMenu.appendChild(closeTabBtn);
+                }
+
+                fileCtxMenu.style.display = 'block';
+                const menuW = fileCtxMenu.offsetWidth || 200;
+                const menuH = fileCtxMenu.offsetHeight || 110;
+                const posX = Math.min(clientX, window.innerWidth - menuW - 8);
+                const posY = Math.min(clientY, window.innerHeight - menuH - 8);
+                fileCtxMenu.style.left = `${Math.max(8, posX)}px`;
+                fileCtxMenu.style.top = `${Math.max(8, posY)}px`;
+            }
+
+            function renderPdfComboMenu() {
+                if (!comboMenu) return;
+                if (comboCount) {
+                    if (openPdfTabs.length > 1) {
+                        comboCount.textContent = String(openPdfTabs.length);
+                        comboCount.style.display = 'inline-block';
+                    } else {
+                        comboCount.style.display = 'none';
+                    }
+                }
+
+                comboMenu.innerHTML = '';
+                for (const tab of openPdfTabs) {
+                    const item = document.createElement('div');
+                    item.className = 'pdf-file-combo-item' + (tab.key === activePdfTabKey ? ' active' : '');
+                    item.title = `${tab.path}\n(Right-click to Open in New Window)`;
+
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = 'pdf-file-combo-item-name';
+                    nameSpan.textContent = tab.title;
+                    item.appendChild(nameSpan);
+
+                    const pageBadge = document.createElement('span');
+                    pageBadge.className = 'pdf-file-combo-item-page';
+                    pageBadge.textContent = `p.${tab.pageNum || 1}`;
+                    item.appendChild(pageBadge);
+
+                    if (openPdfTabs.length > 1) {
+                        const closeBtn = document.createElement('button');
+                        closeBtn.type = 'button';
+                        closeBtn.className = 'pdf-file-combo-item-close';
+                        closeBtn.title = 'Close from Window';
+                        closeBtn.textContent = '✕';
+                        closeBtn.onclick = (ev) => {
+                            ev.stopPropagation();
+                            closePdfTab(tab.key);
+                        };
+                        item.appendChild(closeBtn);
+                    }
+
+                    item.draggable = true;
+                    item.addEventListener('dragstart', (ev) => {
+                        saveCurrentPdfReadingState();
+                        ev.dataTransfer.effectAllowed = 'move';
+                        ev.dataTransfer.setData('application/x-mhzipy-pdf-tab', JSON.stringify({
+                            key: tab.key,
+                            path: tab.path,
+                            title: tab.title,
+                            source: isEmbedSplitPane ? 'secondary' : 'combobox',
+                        }));
+                        setTimeout(() => closePdfComboMenu(), 0);
+                    });
+
+                    item.onclick = () => {
+                        closePdfComboMenu();
+                        if (tab.key !== activePdfTabKey) {
+                            switchToPdfTab(tab.path, tab.title);
+                        }
+                    };
+
+                    item.addEventListener('contextmenu', (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        showPdfFileContextMenu(ev.clientX, ev.clientY, tab);
+                    });
+
+                    comboMenu.appendChild(item);
+                }
+                if (!isEmbedSplitPane && typeof syncTabsToSecondaryIframe === 'function') {
+                    syncTabsToSecondaryIframe();
+                }
+            }
+
+            function upsertPdfTab(pathStr, titleStr) {
+                if (!pathStr) return null;
+                const key = normalizePdfTabKey(pathStr);
+                const displayTitle = getFileNameFromPath(pathStr, titleStr);
+                let tab = openPdfTabs.find(t => t.key === key);
+                if (!tab) {
+                    const persisted = getPersistedViewState(key);
+                    tab = {
+                        key,
+                        path: pathStr,
+                        title: displayTitle,
+                        pageNum: persisted.pageNum,
+                        scale: persisted.scale,
+                        isFitWidth: persisted.isFitWidth,
+                        offsetRatio: persisted.offsetRatio,
+                    };
+                    openPdfTabs.push(tab);
+                } else {
+                    tab.path = pathStr;
+                    if (displayTitle) tab.title = displayTitle;
+                }
+                return tab;
+            }
+
+            function closePdfTab(tabKey) {
+                if (isEmbedSplitPane && window.parent && window.parent !== window) {
+                    saveCurrentPdfReadingState();
+                    window.parent.postMessage({ type: 'mhzipy-embed-close-tab', key: tabKey }, '*');
+                    return;
+                }
+                const idx = openPdfTabs.findIndex(t => t.key === tabKey);
+                if (idx === -1) return;
+                const wasActive = tabKey === activePdfTabKey;
+                const wasSecondary = tabKey === secondaryPdfTabKey;
+                if (wasActive) saveCurrentPdfReadingState();
+                openPdfTabs.splice(idx, 1);
+                if (openPdfTabs.length === 0) {
+                    activePdfTabKey = '';
+                    secondaryPdfTabKey = '';
+                    if (splitMode !== 'none') setSplitMode('none');
+                    renderPdfComboMenu();
+                    return;
+                }
+                if (wasSecondary && splitMode !== 'none') {
+                    if (openPdfTabs.length < 2) {
+                        setSplitMode('none');
+                    } else {
+                        const nextSec = openPdfTabs.find(t => t.key !== activePdfTabKey) || openPdfTabs[0];
+                        loadSecondaryPdf(nextSec.path, nextSec.title);
+                    }
+                }
+                if (wasActive) {
+                    const nextTab = openPdfTabs[Math.min(idx, openPdfTabs.length - 1)];
+                    switchToPdfTab(nextTab.path, nextTab.title);
+                } else {
+                    renderPdfComboMenu();
+                }
+            }
+
+            let _tabSwitchToken = 0;
+            async function switchToPdfTab(newPdfPath, newTitle) {
+                if (!newPdfPath) return;
+                const token = ++_tabSwitchToken;
+
+                // 전환 전 현재 보고 있던 PDF의 페이지 + 줌 상태 저장
+                saveCurrentPdfReadingState();
+
+                const tab = upsertPdfTab(newPdfPath, newTitle);
+                if (!tab) return;
+
+                const isSameLoaded = (tab.key === activePdfTabKey && Boolean(pdfDoc));
+                activePdfTabKey = tab.key;
+                applyPdfPathToUI(tab.path, tab.title);
+                renderPdfComboMenu();
+
+                if (isEmbedSplitPane && window.parent && window.parent !== window) {
+                    window.parent.postMessage({
+                        type: 'mhzipy-embed-active-changed',
+                        key: tab.key,
+                        path: tab.path,
+                        title: tab.title,
+                    }, '*');
+                }
+
+                if (isSameLoaded) {
+                    return;
+                }
+
                 loadCustomBookmarks();
                 _thumbnailsRendered = false;
                 const loadingEl = document.getElementById('loading');
@@ -4903,9 +5912,688 @@
                     loadingEl.style.color = '';
                     loadingEl.textContent = 'Loading PDF...';
                 }
+
+                const persisted = getPersistedViewState(tab.key);
+                const restoreView = {
+                    pageNum: tab.pageNum || persisted.pageNum || 1,
+                    scale: (typeof tab.scale === 'number' && tab.scale > 0) ? tab.scale : persisted.scale,
+                    isFitWidth: tab.isFitWidth !== undefined ? tab.isFitWidth : persisted.isFitWidth,
+                    offsetRatio: (typeof tab.offsetRatio === 'number') ? tab.offsetRatio : (persisted.offsetRatio || 0),
+                };
+
                 const isWindows = navigator.userAgent.includes('Windows');
-                const customUrl = (isWindows ? "http://pdf-data.localhost/" : "pdf-data://localhost/") + encodeURIComponent(newPdfPath);
-                renderPdf(customUrl, newTitle || document.title, null);
+                const customUrl = (isWindows ? "http://pdf-data.localhost/" : "pdf-data://localhost/") + encodeURIComponent(tab.path);
+                await renderPdf(customUrl, tab.title || document.title, null, null, restoreView);
+                if (token !== _tabSwitchToken) return;
+
+                renderPdfComboMenu();
+            }
+
+            // Combobox 버튼 자체도 드래그 가능하게 설정 (Split 패인 간 이동/스왑)
+            if (comboBtn) {
+                comboBtn.draggable = true;
+                comboBtn.addEventListener('dragstart', (ev) => {
+                    const activeTab = openPdfTabs.find(t => t.key === activePdfTabKey);
+                    if (!activeTab) {
+                        ev.preventDefault();
+                        return;
+                    }
+                    saveCurrentPdfReadingState();
+                    ev.dataTransfer.effectAllowed = 'move';
+                    ev.dataTransfer.setData('application/x-mhzipy-pdf-tab', JSON.stringify({
+                        key: activeTab.key,
+                        path: activeTab.path,
+                        title: activeTab.title,
+                        source: isEmbedSplitPane ? 'secondary' : 'primary',
+                    }));
+                });
+            }
+
+            // ====================================================
+            // Split View (Vertical / Horizontal / Restore) — Embedded Full PDFViewer Iframe
+            // ====================================================
+            const panesContainer = document.getElementById('viewer-panes-container');
+            const mainContainerEl = document.getElementById('main-container');
+            const secondaryPaneEl = document.getElementById('secondary-pane');
+            const secondaryIframe = document.getElementById('secondary-viewer-iframe');
+            const splitResizerEl = document.getElementById('split-pane-resizer');
+            const btnSplitPdf = document.getElementById('btn-split-pdf');
+            const btnSplitSync = document.getElementById('btn-split-sync');
+            const splitMenuEl = document.getElementById('pdf-split-menu');
+            const primaryDropOverlay = document.getElementById('primary-drop-overlay');
+            const secondaryDropOverlay = document.getElementById('secondary-drop-overlay');
+
+            // Split Zoom & Scroll Sync 상태
+            let isSplitSyncEnabled = false;
+            let _suppressSyncScrollUntil = 0;
+            let _suppressSyncZoom = false;
+            let _syncScrollRaf = null;
+
+            function getSyncPeerWindow() {
+                if (isEmbedSplitPane) {
+                    return (window.parent && window.parent !== window) ? window.parent : null;
+                }
+                return (splitMode !== 'none' && secondaryIframe?.contentWindow) ? secondaryIframe.contentWindow : null;
+            }
+
+            function postSyncMessage(payload) {
+                const peer = getSyncPeerWindow();
+                if (!peer) return;
+                try {
+                    peer.postMessage(payload, '*');
+                } catch (_) {}
+            }
+
+            function updateSplitSyncButtonUI() {
+                if (!btnSplitSync) return;
+                btnSplitSync.style.display = (!isEmbedSplitPane && splitMode !== 'none') ? 'inline-flex' : 'none';
+                btnSplitSync.classList.toggle('sync-active', isSplitSyncEnabled);
+                btnSplitSync.title = isSplitSyncEnabled
+                    ? 'Sync Zoom & Scroll (ON - Click to turn off)'
+                    : 'Sync Zoom & Scroll (OFF - Click to sync both panes)';
+                if (typeof updateToolbarOverflow === 'function') updateToolbarOverflow();
+            }
+
+            function sendCurrentScrollToPeer() {
+                if (!isSplitSyncEnabled || Date.now() < _suppressSyncScrollUntil) return;
+                const scrollEl = document.getElementById('viewer-scroll-container');
+                if (!scrollEl) return;
+                const maxY = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+                const maxX = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+                const ratioY = maxY > 0 ? scrollEl.scrollTop / maxY : 0;
+                const ratioX = maxX > 0 ? scrollEl.scrollLeft / maxX : 0;
+                postSyncMessage({ type: 'mhzipy-sync-scroll', ratioY, ratioX });
+            }
+
+            function applyRemoteScroll(ratioY, ratioX) {
+                const scrollEl = document.getElementById('viewer-scroll-container');
+                if (!scrollEl) return;
+                _suppressSyncScrollUntil = Date.now() + 150;
+                const maxY = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+                const maxX = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+                scrollEl.scrollTop = Math.max(0, Math.min(maxY, (ratioY || 0) * maxY));
+                scrollEl.scrollLeft = Math.max(0, Math.min(maxX, (ratioX || 0) * maxX));
+                if (typeof onScrollRenderCheck === 'function') onScrollRenderCheck();
+            }
+
+            async function applyRemoteZoom(scale, fitWidthFlag) {
+                if (!pdfDoc) return;
+                if (!fitWidthFlag && Math.abs((scale || 0) - currentScale) < 0.005 && !isFitWidthMode) return;
+                if (fitWidthFlag && isFitWidthMode) return;
+                _suppressSyncZoom = true;
+                _suppressSyncScrollUntil = Date.now() + 250;
+                try {
+                    if (fitWidthFlag) {
+                        isFitWidthMode = true;
+                        await fitToWidth();
+                        await renderPages();
+                    } else if (typeof scale === 'number' && scale > 0) {
+                        await updateZoom(scale, undefined, undefined, true);
+                    }
+                } finally {
+                    _suppressSyncZoom = false;
+                }
+            }
+
+            window.__notifyZoomChanged = (scale, fitWidthFlag) => {
+                if (!isSplitSyncEnabled || _suppressSyncZoom) return;
+                postSyncMessage({
+                    type: 'mhzipy-sync-zoom',
+                    scale,
+                    isFitWidth: Boolean(fitWidthFlag),
+                });
+            };
+
+            const syncScrollEl = document.getElementById('viewer-scroll-container');
+            syncScrollEl?.addEventListener('scroll', () => {
+                if (!isSplitSyncEnabled || Date.now() < _suppressSyncScrollUntil) return;
+                if (_syncScrollRaf) return;
+                _syncScrollRaf = requestAnimationFrame(() => {
+                    _syncScrollRaf = null;
+                    sendCurrentScrollToPeer();
+                });
+            }, { passive: true });
+
+            function syncTabsToSecondaryIframe() {
+                if (isEmbedSplitPane || splitMode === 'none' || !secondaryIframe?.contentWindow) return;
+                try {
+                    secondaryIframe.contentWindow.postMessage({
+                        type: 'mhzipy-embed-sync-tabs',
+                        tabs: openPdfTabs.map(t => ({
+                            key: t.key,
+                            path: t.path,
+                            title: t.title,
+                            pageNum: t.pageNum || 1,
+                        })),
+                    }, '*');
+                } catch (_) {}
+            }
+
+            function loadSecondaryPdf(targetPath, targetTitle) {
+                if (isEmbedSplitPane || !targetPath || !secondaryIframe) return;
+                const tab = upsertPdfTab(targetPath, targetTitle);
+                if (!tab) return;
+                secondaryPdfTabKey = tab.key;
+
+                const currentSrc = secondaryIframe.getAttribute('src') || '';
+                if (!currentSrc) {
+                    const url = `viewer.html?embed=1&splitDir=${encodeURIComponent(splitMode)}&pdfPath=${encodeURIComponent(tab.path)}&title=${encodeURIComponent(tab.title)}`;
+                    secondaryIframe.setAttribute('src', url);
+                } else if (secondaryIframe.contentWindow) {
+                    secondaryIframe.contentWindow.postMessage({
+                        type: 'mhzipy-embed-load-pdf',
+                        path: tab.path,
+                        title: tab.title,
+                    }, '*');
+                    secondaryIframe.contentWindow.postMessage({
+                        type: 'mhzipy-embed-split-dir',
+                        splitDir: splitMode,
+                    }, '*');
+                    syncTabsToSecondaryIframe();
+                }
+            }
+
+            function saveSecondaryReadingState() {
+                // Embedded iframe이 자체적으로 localStorage에 페이지/줌 상태를 실시간 저장함
+            }
+
+            function applySplitFlexRatio() {
+                if (!mainContainerEl || !secondaryPaneEl) return;
+                if (splitMode === 'none') {
+                    mainContainerEl.style.flex = '1';
+                    secondaryPaneEl.style.flex = '1';
+                    document.documentElement.style.removeProperty('--split-left-width');
+                } else if (splitMode === 'vertical') {
+                    const pct = Math.max(20, Math.min(80, Math.round(splitRatio * 100)));
+                    document.documentElement.style.setProperty('--split-left-width', `${pct}%`);
+                    mainContainerEl.style.flex = '1';
+                    secondaryPaneEl.style.flex = '';
+                } else {
+                    const pct = Math.max(20, Math.min(80, Math.round(splitRatio * 100)));
+                    document.documentElement.style.removeProperty('--split-left-width');
+                    mainContainerEl.style.flex = `0 0 ${pct}%`;
+                    secondaryPaneEl.style.flex = '1 1 0%';
+                }
+            }
+
+            function updateSplitToolbarIcons() {
+                const iSingle = document.getElementById('icon-split-single');
+                const iVert = document.getElementById('icon-split-vertical');
+                const iHoriz = document.getElementById('icon-split-horizontal');
+                if (iSingle) iSingle.style.display = splitMode === 'none' ? '' : 'none';
+                if (iVert) iVert.style.display = splitMode === 'vertical' ? '' : 'none';
+                if (iHoriz) iHoriz.style.display = splitMode === 'horizontal' ? '' : 'none';
+                btnSplitPdf?.classList.toggle('split-active', splitMode !== 'none');
+                document.getElementById('btn-split-vertical')?.classList.toggle('active', splitMode === 'vertical');
+                document.getElementById('btn-split-horizontal')?.classList.toggle('active', splitMode === 'horizontal');
+                document.getElementById('btn-split-restore')?.classList.toggle('active', splitMode === 'none');
+                updateSplitSyncButtonUI();
+            }
+
+            async function setSplitMode(mode) {
+                if (isEmbedSplitPane) return;
+                const prevMode = splitMode;
+                splitMode = mode;
+                panesContainer?.classList.remove('split-vertical', 'split-horizontal');
+                document.body.classList.remove('split-vertical-mode');
+                if (mode === 'vertical') {
+                    panesContainer?.classList.add('split-vertical');
+                    document.body.classList.add('split-vertical-mode');
+                }
+                if (mode === 'horizontal') {
+                    panesContainer?.classList.add('split-horizontal');
+                }
+
+                applySplitFlexRatio();
+                updateSplitToolbarIcons();
+
+                if (mode === 'none') {
+                    isSplitSyncEnabled = false;
+                    updateSplitSyncButtonUI();
+                    if (secondaryIframe) secondaryIframe.removeAttribute('src');
+                    secondaryPdfTabKey = '';
+                    if (isFitWidthMode && pdfDoc) {
+                        setTimeout(async () => { await fitToWidth(); await renderPages(); }, 60);
+                    }
+                    return;
+                }
+
+                // Split 진입 시 Secondary Pane(동일한 전체 PDFViewer)에 표시할 PDF 자동 선택
+                let targetSecTab = openPdfTabs.find(t => t.key === secondaryPdfTabKey);
+                if (!targetSecTab) {
+                    targetSecTab = openPdfTabs.find(t => t.key !== activePdfTabKey) || openPdfTabs[0];
+                }
+                if (targetSecTab && (prevMode === 'none' || !secondaryIframe?.getAttribute('src'))) {
+                    loadSecondaryPdf(targetSecTab.path, targetSecTab.title);
+                } else if (secondaryIframe?.contentWindow) {
+                    secondaryIframe.contentWindow.postMessage({
+                        type: 'mhzipy-embed-split-dir',
+                        splitDir: mode,
+                    }, '*');
+                }
+                if (isFitWidthMode && pdfDoc) {
+                    setTimeout(async () => { await fitToWidth(); await renderPages(); }, 60);
+                }
+            }
+
+            async function swapPrimaryAndSecondaryPanes() {
+                if (isEmbedSplitPane || splitMode === 'none') return;
+                const priTab = openPdfTabs.find(t => t.key === activePdfTabKey);
+                const secTab = openPdfTabs.find(t => t.key === secondaryPdfTabKey);
+                if (!priTab || !secTab || priTab.key === secTab.key) return;
+                saveCurrentPdfReadingState();
+                loadSecondaryPdf(priTab.path, priTab.title);
+                await switchToPdfTab(secTab.path, secTab.title);
+            }
+
+            // Embedded Split Pane 부모-자식 postMessage 브릿지
+            if (isEmbedSplitPane) {
+                window.addEventListener('message', (ev) => {
+                    const msg = ev.data;
+                    if (!msg || typeof msg !== 'object') return;
+                    if (msg.type === 'mhzipy-embed-sync-tabs' && Array.isArray(msg.tabs)) {
+                        openPdfTabs.length = 0;
+                        for (const t of msg.tabs) {
+                            const persisted = getPersistedViewState(t.key);
+                            openPdfTabs.push({
+                                key: t.key,
+                                path: t.path,
+                                title: t.title,
+                                pageNum: t.key === activePdfTabKey ? getCurrentDisplayedPageNum() : (persisted.pageNum || t.pageNum || 1),
+                                scale: persisted.scale,
+                                isFitWidth: persisted.isFitWidth,
+                                offsetRatio: persisted.offsetRatio,
+                            });
+                        }
+                        renderPdfComboMenu();
+                    } else if (msg.type === 'mhzipy-embed-load-pdf' && msg.path) {
+                        switchToPdfTab(msg.path, msg.title);
+                    } else if (msg.type === 'mhzipy-embed-split-dir') {
+                        document.body.classList.toggle('embed-split-vertical', msg.splitDir === 'vertical');
+                    } else if (msg.type === 'mhzipy-sync-toggle') {
+                        isSplitSyncEnabled = Boolean(msg.enabled);
+                    } else if (msg.type === 'mhzipy-sync-scroll') {
+                        applyRemoteScroll(msg.ratioY, msg.ratioX);
+                    } else if (msg.type === 'mhzipy-sync-zoom') {
+                        applyRemoteZoom(msg.scale, msg.isFitWidth);
+                    }
+                });
+
+                // 준비 완료 신호 전송 -> 부모가 열려 있는 PDF 목록 동기화
+                window.parent?.postMessage({ type: 'mhzipy-embed-ready' }, '*');
+            } else {
+                // 부모 창: Embedded iframe 메시지 수신
+                window.addEventListener('message', (ev) => {
+                    const msg = ev.data;
+                    if (!msg || typeof msg !== 'object') return;
+                    if (msg.type === 'mhzipy-embed-ready') {
+                        syncTabsToSecondaryIframe();
+                        postSyncMessage({ type: 'mhzipy-sync-toggle', enabled: isSplitSyncEnabled });
+                    } else if (msg.type === 'mhzipy-embed-active-changed' && msg.key) {
+                        secondaryPdfTabKey = msg.key;
+                    } else if (msg.type === 'mhzipy-embed-swap') {
+                        swapPrimaryAndSecondaryPanes();
+                    } else if (msg.type === 'mhzipy-embed-close') {
+                        setSplitMode('none');
+                    } else if (msg.type === 'mhzipy-embed-close-tab' && msg.key) {
+                        closePdfTab(msg.key);
+                    } else if (msg.type === 'mhzipy-sync-scroll' && isSplitSyncEnabled) {
+                        applyRemoteScroll(msg.ratioY, msg.ratioX);
+                    } else if (msg.type === 'mhzipy-sync-zoom' && isSplitSyncEnabled) {
+                        applyRemoteZoom(msg.scale, msg.isFitWidth);
+                    }
+                });
+
+                // Split Sync 토글 버튼 (양쪽 패인 확대/축소 & 스크롤 양방향 동기화)
+                btnSplitSync?.addEventListener('click', () => {
+                    isSplitSyncEnabled = !isSplitSyncEnabled;
+                    updateSplitSyncButtonUI();
+                    postSyncMessage({ type: 'mhzipy-sync-toggle', enabled: isSplitSyncEnabled });
+                    if (isSplitSyncEnabled) {
+                        // 활성화 즉시 보조 패인의 줌과 스크롤을 현재 메인 패인에 맞춤
+                        postSyncMessage({
+                            type: 'mhzipy-sync-zoom',
+                            scale: currentScale,
+                            isFitWidth: Boolean(isFitWidthMode),
+                        });
+                        setTimeout(() => sendCurrentScrollToPeer(), 120);
+                        showToast('Split Sync ON (Zoom & Scroll)', '🔗', 1800);
+                    } else {
+                        showToast('Split Sync OFF', '🔓', 1500);
+                    }
+                });
+
+                // Split 메뉴 버튼 이벤트
+                btnSplitPdf?.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    closePdfComboMenu();
+                    closePdfFileContextMenu();
+                    const isOpen = splitMenuEl?.classList.toggle('open');
+                    if (isOpen && splitMenuEl) {
+                        const rect = btnSplitPdf.getBoundingClientRect();
+                        splitMenuEl.style.left = `${Math.min(rect.left, window.innerWidth - 190)}px`;
+                        splitMenuEl.style.top = `${rect.bottom + 4}px`;
+                    }
+                });
+
+                document.getElementById('btn-split-vertical')?.addEventListener('click', () => {
+                    splitMenuEl?.classList.remove('open');
+                    setSplitMode('vertical');
+                });
+                document.getElementById('btn-split-horizontal')?.addEventListener('click', () => {
+                    splitMenuEl?.classList.remove('open');
+                    setSplitMode('horizontal');
+                });
+                document.getElementById('btn-split-restore')?.addEventListener('click', () => {
+                    splitMenuEl?.classList.remove('open');
+                    setSplitMode('none');
+                });
+
+                // Split Resizer 드래그로 비율 조절 (드래그 중 iframe pointer-events 비활성화)
+                let isResizingSplit = false;
+                splitResizerEl?.addEventListener('mousedown', (e) => {
+                    if (splitMode === 'none') return;
+                    isResizingSplit = true;
+                    splitResizerEl.classList.add('active');
+                    if (secondaryIframe) secondaryIframe.style.pointerEvents = 'none';
+                    e.preventDefault();
+                });
+
+                window.addEventListener('mousemove', (e) => {
+                    if (!isResizingSplit) return;
+                    if (splitMode === 'vertical' && window.innerWidth > 0) {
+                        splitRatio = Math.max(0.2, Math.min(0.8, e.clientX / window.innerWidth));
+                    } else if (splitMode === 'horizontal' && panesContainer) {
+                        const rect = panesContainer.getBoundingClientRect();
+                        if (rect.height > 0) {
+                            splitRatio = Math.max(0.2, Math.min(0.8, (e.clientY - rect.top) / rect.height));
+                        }
+                    }
+                    applySplitFlexRatio();
+                });
+
+                window.addEventListener('mouseup', () => {
+                    if (!isResizingSplit) return;
+                    isResizingSplit = false;
+                    splitResizerEl?.classList.remove('active');
+                    if (secondaryIframe) secondaryIframe.style.pointerEvents = '';
+                    if (isFitWidthMode && pdfDoc) {
+                        fitToWidth().then(() => renderPages());
+                    }
+                });
+
+                // 드래그 시작 시 iframe이 드롭 이벤트를 가로채지 않도록 일시 비활성화
+                window.addEventListener('dragstart', () => {
+                    if (splitMode !== 'none' && secondaryIframe) {
+                        secondaryIframe.style.pointerEvents = 'none';
+                    }
+                });
+                window.addEventListener('dragend', () => {
+                    if (secondaryIframe) secondaryIframe.style.pointerEvents = '';
+                    primaryDropOverlay?.classList.remove('active');
+                    secondaryDropOverlay?.classList.remove('active');
+                });
+
+                // Drop Zone 연결: Primary Pane & Secondary Pane
+                function attachPaneDropZone(paneEl, overlayEl, targetPane) {
+                    if (!paneEl) return;
+                    paneEl.addEventListener('dragover', (ev) => {
+                        if (!ev.dataTransfer.types.includes('application/x-mhzipy-pdf-tab')) return;
+                        ev.preventDefault();
+                        ev.dataTransfer.dropEffect = 'move';
+                        overlayEl?.classList.add('active');
+                    });
+                    paneEl.addEventListener('dragleave', (ev) => {
+                        if (!paneEl.contains(ev.relatedTarget)) {
+                            overlayEl?.classList.remove('active');
+                        }
+                    });
+                    paneEl.addEventListener('drop', async (ev) => {
+                        overlayEl?.classList.remove('active');
+                        if (secondaryIframe) secondaryIframe.style.pointerEvents = '';
+                        const raw = ev.dataTransfer.getData('application/x-mhzipy-pdf-tab');
+                        if (!raw) return;
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        try {
+                            const data = JSON.parse(raw);
+                            if (!data?.path) return;
+                            if (targetPane === 'secondary') {
+                                if (data.source === 'primary' && secondaryPdfTabKey && secondaryPdfTabKey !== data.key) {
+                                    await swapPrimaryAndSecondaryPanes();
+                                } else {
+                                    loadSecondaryPdf(data.path, data.title);
+                                }
+                            } else if (targetPane === 'primary') {
+                                if (data.source === 'secondary' && activePdfTabKey && activePdfTabKey !== data.key) {
+                                    await swapPrimaryAndSecondaryPanes();
+                                } else {
+                                    await switchToPdfTab(data.path, data.title);
+                                }
+                            }
+                        } catch (_) {}
+                    });
+                }
+
+                attachPaneDropZone(mainContainerEl, primaryDropOverlay, 'primary');
+                attachPaneDropZone(secondaryPaneEl, secondaryDropOverlay, 'secondary');
+                updateSplitToolbarIcons();
+            }
+
+            comboBtn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                closePdfFileContextMenu();
+                saveCurrentPdfReadingState();
+                renderPdfComboMenu();
+                const isOpen = comboMenu?.classList.toggle('open');
+                comboBtn.classList.toggle('open', Boolean(isOpen));
+                if (isOpen && comboMenu) {
+                    const rect = comboBtn.getBoundingClientRect();
+                    comboMenu.style.left = `${Math.max(8, rect.left)}px`;
+                    comboMenu.style.top = `${rect.bottom + 4}px`;
+                }
+            });
+
+            comboBtn?.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const activeTab = openPdfTabs.find(t => t.key === activePdfTabKey)
+                    || (fullPath ? { key: normalizePdfTabKey(fullPath), path: fullPath, title: getFileNameFromPath(fullPath, title), pageNum: getCurrentDisplayedPageNum() } : null);
+                if (activeTab) {
+                    showPdfFileContextMenu(e.clientX, e.clientY, activeTab);
+                }
+            });
+
+            // ====================================================
+            // Responsive Header Toolbar Overflow (⋯ Menu, Zero Scrollbar)
+            // ====================================================
+            var OVERFLOW_CANDIDATE_IDS = [
+                'btn-print-pdf',
+                'btn-extract-pages',
+                'btn-protect-pdf',
+                'btn-unlock-pdf',
+                'btn-sign-pdf',
+                'btn-annotate-pdf',
+                'btn-edit-pdf',
+                'btn-bookmark-pdf',
+                'btn-split-pdf',
+                'btn-split-sync',
+            ];
+            var hiddenOverflowButtons = [];
+
+            function updateToolbarOverflow() {
+                const headerElForOverflow = document.getElementById('pdf-custom-header');
+                const toolbarElForOverflow = document.getElementById('pdf-header-toolbar');
+                const overflowBtnEl = document.getElementById('btn-toolbar-overflow');
+                if (!headerElForOverflow || !toolbarElForOverflow || !overflowBtnEl) return;
+
+                // 1. 숨겼던 버튼/구분선 모두 복원
+                toolbarElForOverflow.querySelectorAll('.toolbar-overflow-hidden').forEach(el => {
+                    el.classList.remove('toolbar-overflow-hidden');
+                });
+                overflowBtnEl.style.display = 'none';
+                hiddenOverflowButtons = [];
+
+                // 2. 헤더 내 가용 너비 계산
+                const headerLeft = document.getElementById('pdf-header-left');
+                const winControls = document.getElementById('pdf-window-controls');
+                const headerStyle = getComputedStyle(headerElForOverflow);
+                const padX = (parseFloat(headerStyle.paddingLeft) || 0) + (parseFloat(headerStyle.paddingRight) || 0);
+                const leftW = headerLeft ? headerLeft.getBoundingClientRect().width : 0;
+                const rightW = (winControls && getComputedStyle(winControls).position !== 'fixed' && getComputedStyle(winControls).display !== 'none')
+                    ? winControls.getBoundingClientRect().width
+                    : 0;
+                const toolbarMarginL = parseFloat(getComputedStyle(toolbarElForOverflow).marginLeft) || 0;
+                const availableW = headerElForOverflow.clientWidth - padX - leftW - rightW - toolbarMarginL - 12;
+
+                if (toolbarElForOverflow.scrollWidth <= availableW) {
+                    return;
+                }
+
+                // 3. 넘치는 경우 ⋯ 버튼 공간(32px) 확보 후 오른쪽 우선순위가 낮은 도구부터 숨김
+                overflowBtnEl.style.display = 'inline-flex';
+                const targetMaxW = Math.max(0, availableW - 34);
+
+                // 뒤쪽 기능 버튼부터 숨기되 Split/Sync는 마지막에 숨김
+                const hideOrder = [
+                    'btn-bookmark-pdf',
+                    'btn-edit-pdf',
+                    'btn-annotate-pdf',
+                    'btn-sign-pdf',
+                    'btn-unlock-pdf',
+                    'btn-protect-pdf',
+                    'btn-extract-pages',
+                    'btn-print-pdf',
+                    'btn-split-sync',
+                    'btn-split-pdf',
+                ];
+
+                for (const id of hideOrder) {
+                    if (toolbarElForOverflow.scrollWidth <= targetMaxW) break;
+                    const btn = document.getElementById(id);
+                    if (!btn || getComputedStyle(btn).display === 'none') continue;
+                    btn.classList.add('toolbar-overflow-hidden');
+                    hiddenOverflowButtons.push(btn);
+                }
+
+                // 연속되거나 양 끝에 남은 구분선 정리
+                const children = Array.from(toolbarElForOverflow.children).filter(
+                    el => el.id !== 'pdf-split-menu' && getComputedStyle(el).display !== 'none'
+                );
+                let prevWasSep = true;
+                for (const el of children) {
+                    if (el.classList.contains('pdf-header-sep')) {
+                        if (prevWasSep) {
+                            el.classList.add('toolbar-overflow-hidden');
+                        } else {
+                            prevWasSep = true;
+                        }
+                    } else {
+                        prevWasSep = false;
+                    }
+                }
+                // 마지막에 남은 구분선 숨김
+                const remaining = Array.from(toolbarElForOverflow.children).filter(
+                    el => el.id !== 'pdf-split-menu' && getComputedStyle(el).display !== 'none'
+                );
+                if (remaining.length > 0 && remaining[remaining.length - 1].classList.contains('pdf-header-sep')) {
+                    remaining[remaining.length - 1].classList.add('toolbar-overflow-hidden');
+                }
+
+                if (hiddenOverflowButtons.length === 0) {
+                    overflowBtnEl.style.display = 'none';
+                }
+            }
+
+            const headerElForOverflow = document.getElementById('pdf-custom-header');
+            const overflowBtnEl = document.getElementById('btn-toolbar-overflow');
+            const overflowMenuEl = document.getElementById('pdf-toolbar-overflow-menu');
+
+            function renderOverflowMenu() {
+                if (!overflowMenuEl) return;
+                overflowMenuEl.innerHTML = '';
+                // 원래 툴바 순서대로 정렬하여 표시
+                const ordered = OVERFLOW_CANDIDATE_IDS
+                    .map(id => hiddenOverflowButtons.find(b => b.id === id))
+                    .filter(Boolean);
+                for (const btn of ordered) {
+                    const item = document.createElement('button');
+                    item.type = 'button';
+                    item.className = 'pdf-overflow-item';
+                    item.disabled = btn.disabled || btn.classList.contains('disabled');
+                    const iconText = btn.querySelector('span')?.textContent?.trim() || (btn.id === 'btn-split-pdf' ? '◫' : (btn.id === 'btn-split-sync' ? '🔗' : '•'));
+                    const labelText = (btn.title || btn.id).split('(')[0].trim();
+                    item.innerHTML = `<span style="width: 18px; text-align: center;">${iconText}</span><span>${labelText}</span>`;
+                    item.onclick = () => {
+                        overflowMenuEl.classList.remove('open');
+                        btn.click();
+                    };
+                    overflowMenuEl.appendChild(item);
+                }
+            }
+
+            overflowBtnEl?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                closePdfComboMenu();
+                closePdfFileContextMenu();
+                splitMenuEl?.classList.remove('open');
+                renderOverflowMenu();
+                const isOpen = overflowMenuEl?.classList.toggle('open');
+                if (isOpen && overflowMenuEl) {
+                    const rect = overflowBtnEl.getBoundingClientRect();
+                    const menuW = overflowMenuEl.offsetWidth || 200;
+                    overflowMenuEl.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8))}px`;
+                    overflowMenuEl.style.top = `${rect.bottom + 4}px`;
+                }
+            });
+
+            if (headerElForOverflow && typeof ResizeObserver !== 'undefined') {
+                const headerRo = new ResizeObserver(() => updateToolbarOverflow());
+                headerRo.observe(headerElForOverflow);
+            }
+            window.addEventListener('resize', () => updateToolbarOverflow());
+            setTimeout(updateToolbarOverflow, 60);
+
+            document.addEventListener('mousedown', (e) => {
+                if (!e.target.closest('#pdf-file-combobox')) {
+                    closePdfComboMenu();
+                }
+                if (!e.target.closest('#pdf-file-context-menu')) {
+                    closePdfFileContextMenu();
+                }
+                if (!e.target.closest('#btn-split-pdf') && !e.target.closest('#pdf-split-menu')) {
+                    splitMenuEl?.classList.remove('open');
+                }
+                if (!e.target.closest('#btn-toolbar-overflow') && !e.target.closest('#pdf-toolbar-overflow-menu')) {
+                    overflowMenuEl?.classList.remove('open');
+                }
+            });
+
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') {
+                    closePdfComboMenu();
+                    closePdfFileContextMenu();
+                    splitMenuEl?.classList.remove('open');
+                    overflowMenuEl?.classList.remove('open');
+                }
+            });
+
+            window.addEventListener('beforeunload', () => {
+                saveCurrentPdfReadingState();
+                saveSecondaryReadingState();
+            });
+
+            // 초기 URL/전역 변수로 열린 PDF를 Combobox에 등록
+            if (pdfPath) {
+                const initTab = upsertPdfTab(pdfPath, title);
+                if (initTab) {
+                    activePdfTabKey = initTab.key;
+                    renderPdfComboMenu();
+                }
+            }
+
+            window.__loadPdfInPrewarmedWindow = (newPdfPath, newTitle) => {
+                switchToPdfTab(newPdfPath, newTitle);
             };
             if (window.__PENDING_PREWARM_PDF__) {
                 const pending = window.__PENDING_PREWARM_PDF__;
@@ -4961,7 +6649,9 @@
             const dragSpacer = document.getElementById('pdf-header-drag-spacer');
             const iconMax = document.getElementById('pdf-icon-max');
 
-            const getTauriInvoke = () => window.__TAURI__?.core?.invoke;
+            const getTauriInvoke = () =>
+                window.__TAURI__?.core?.invoke ||
+                (window.parent && window.parent !== window ? window.parent.__TAURI__?.core?.invoke : undefined);
             const getTauriWindow = () => window.__TAURI__?.window?.getCurrentWindow?.();
 
             let isMax = false;
