@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import FolderTree, { WebFolderBadgeInfo, TreeRefreshSignal, FolderTreeSharedState, normalizeWinPath, cleanDisplayPath, getAncestorPaths } from "./FolderTree";
 import QuickAccessTree from "./QuickAccessTree";
+import { registerMarhHubProjectFolder } from "./MarhHubBridge";
 import FileList from "./FileList";
 import SearchView from "../SearchView/SearchView";
 import { deleteFiles, pasteFiles, checkPathPermission } from '../command/fileOperations';
@@ -1930,6 +1931,22 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                 <div className="context-menu-item" onClick={() => handleAddToQuickAccess(Array.from(selectedPaths))} style={{ padding: '2px 10px' }}>
                   {t('contextMenu.addToQuickAccess', { defaultValue: 'Add to Quick Access' })}
                 </div>
+                {selectedPaths.size === 1 && (
+                  <div
+                    className="context-menu-item"
+                    onClick={() => {
+                      const targetPath = contextMenu.path;
+                      const suggested = targetPath.replace(/\\+$/, '').split(/[\\/]/).pop() || '';
+                      setContextMenu(null);
+                      registerMarhHubProjectFolder(targetPath, suggested).catch((err) =>
+                        showMessage('MarhHub Error', String(err))
+                      );
+                    }}
+                    style={{ padding: '2px 10px' }}
+                  >
+                    Register as MarhHub Project Folder
+                  </div>
+                )}
                 <div
                   className="context-menu-item"
                   onClick={() => {

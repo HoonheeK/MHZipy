@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.1.0",
+    "date": "2026-12-16",
+    "notes": {
+      "ko": [
+        "MarhHub 와 연동 기능 추가"
+      ],
+      "en": [
+        "Added integration function with MarhHub"
+      ],
+      "ja": [
+        "MarhHubと連動機能を追加"
+      ]
+    }
+  },
+  {
     "version": "1.0.9",
     "date": "2026-12-14",
     "notes": {

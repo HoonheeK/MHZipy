@@ -21,6 +21,7 @@ mod license;
 mod icon;
 mod native_dnd;
 mod onedrive_menu;
+mod marhhub_bridge;
 
 #[derive(serde::Serialize)]
 struct ZipEntry {
@@ -2585,6 +2586,21 @@ fn parse_cli_args(args: &[String], cwd: Option<&str>) -> (Vec<CliFileTarget>, bo
             i += 1;
         } else if arg_trimmed.eq_ignore_ascii_case("--autostart") {
             is_autostart = true;
+        } else if (arg_trimmed == "--reveal" || arg_trimmed == "--select") && i + 1 < args.len() {
+            let resolved = resolve_cli_path(&args[i + 1], cwd);
+            if !resolved.is_empty() {
+                let kind = if Path::new(&resolved).is_dir() {
+                    CliTargetKind::Folder
+                } else {
+                    CliTargetKind::OtherFile
+                };
+                targets.push(CliFileTarget {
+                    path: resolved,
+                    kind,
+                    title: None,
+                });
+            }
+            i += 1;
         } else if (arg_trimmed == "--folder" || arg_trimmed == "--dir") && i + 1 < args.len() {
             let resolved = resolve_cli_path(&args[i + 1], cwd);
             if !resolved.is_empty() {
@@ -6312,6 +6328,8 @@ pub fn run() {
                     .build(app)?;
             }
 
+            marhhub_bridge::register_mhzipy_registry_info();
+
             let state = AppState {
                 mft: Arc::new(MftIndex::new("C:".to_string())),
             };
@@ -6486,7 +6504,14 @@ pub fn run() {
             run_powershell_script,
             launch_external_app,
             onedrive_menu::get_onedrive_menu_items,
-            onedrive_menu::invoke_onedrive_menu_item
+            onedrive_menu::invoke_onedrive_menu_item,
+            marhhub_bridge::marhhub_is_available,
+            marhhub_bridge::marhhub_send_mail,
+            marhhub_bridge::marhhub_safe_package_and_send,
+            marhhub_bridge::marhhub_open_message,
+            marhhub_bridge::marhhub_register_project_folder,
+            marhhub_bridge::marhhub_lookup_folder_provenance,
+            marhhub_bridge::marhhub_list_project_spaces
         ])
         // .invoke_handler(tauri::generate_handler![greet])
         .run(tauri::generate_context!())

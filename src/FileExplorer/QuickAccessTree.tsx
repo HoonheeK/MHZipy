@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { cleanDisplayPath, normalizeWinPath } from './FolderTree';
+import { MarhHubProjectSpace, listMarhHubProjectSpaces } from './MarhHubBridge';
 import '../common/MessageDialog.css';
 
 export interface QAGroupFolder {
@@ -55,6 +56,23 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
   const [isSectionCollapsed, setIsSectionCollapsed] = useState<boolean>(() => {
     return localStorage.getItem(COLLAPSED_KEY) === '1';
   });
+
+  const [marhhubProjects, setMarhhubProjects] = useState<MarhHubProjectSpace[]>([]);
+  const [marhhubCollapsed, setMarhhubCollapsed] = useState<boolean>(false);
+
+  const loadMarhHubProjects = useCallback(async () => {
+    const spaces = await listMarhHubProjectSpaces();
+    setMarhhubProjects(spaces);
+  }, []);
+
+  useEffect(() => {
+    loadMarhHubProjects();
+    const onFocusRefresh = () => {
+      loadMarhHubProjects();
+    };
+    window.addEventListener('focus', onFocusRefresh);
+    return () => window.removeEventListener('focus', onFocusRefresh);
+  }, [loadMarhHubProjects]);
 
   const [groups, setGroups] = useState<QAGroupFolder[]>(() => {
     try {
@@ -1046,6 +1064,102 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
               />,
               document.body
             )}
+        </div>
+      )}
+
+      {/* Synced MarhHub Project Spaces */}
+      {marhhubProjects.length > 0 && (
+        <div style={{ marginTop: '6px', borderTop: '1px solid rgba(148, 163, 184, 0.14)', paddingTop: '5px' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '2px 8px',
+              fontSize: '0.73rem',
+              fontWeight: 600,
+              color: '#7dd3fc',
+              cursor: 'pointer',
+              userSelect: 'none',
+            }}
+            onClick={() => setMarhhubCollapsed((v) => !v)}
+          >
+            <span>{marhhubCollapsed ? '▸' : '▾'} MarhHub Projects ({marhhubProjects.length})</span>
+            <button
+              type="button"
+              title="Refresh MarhHub Projects"
+              onClick={(e) => {
+                e.stopPropagation();
+                loadMarhHubProjects();
+              }}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#94a3b8',
+                cursor: 'pointer',
+                fontSize: '0.74rem',
+                padding: '0 3px',
+              }}
+            >
+              ↻
+            </button>
+          </div>
+          {!marhhubCollapsed && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1px', padding: '2px 4px' }}>
+              {marhhubProjects.map((proj) => {
+                const isSelected =
+                  selectedPath &&
+                  normalizeWinPath(selectedPath) === normalizeWinPath(proj.mhzipyRootFolder);
+                return (
+                  <div
+                    key={proj.id}
+                    className={`mhz-qa-node ${isSelected ? 'selected' : ''}`}
+                    onClick={() => onSelectPath(proj.mhzipyRootFolder)}
+                    title={`${proj.name} (${proj.code})\n${proj.mhzipyRootFolder}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '4px 8px',
+                      borderRadius: '5px',
+                      cursor: 'pointer',
+                      fontSize: '0.78rem',
+                      color: isSelected ? '#ffffff' : '#cbd5e1',
+                      backgroundColor: isSelected ? 'rgba(2, 132, 199, 0.35)' : 'transparent',
+                      border: isSelected ? '1px solid rgba(56, 189, 248, 0.5)' : '1px solid transparent',
+                    }}
+                  >
+                    <span style={{ flexShrink: 0, fontSize: '0.76rem' }}>🗂️</span>
+                    <span
+                      style={{
+                        flex: 1,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                        fontWeight: 500,
+                      }}
+                    >
+                      {proj.name}
+                    </span>
+                    {proj.code && (
+                      <span
+                        style={{
+                          fontSize: '0.66rem',
+                          color: '#38bdf8',
+                          backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                          padding: '0 4px',
+                          borderRadius: '3px',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {proj.code}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

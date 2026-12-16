@@ -17,6 +17,15 @@ import { openPowerShellManagerWindow } from '../PowerShellManager/openPowerShell
 import MessageDialog from '../common/MessageDialog';
 import ConfirmDialog from '../common/ConfirmDialog';
 import FileIcon from './FileIcon';
+import {
+  MarhHubProvenanceInfo,
+  SafePackageMarhHubModal,
+  lookupFolderProvenance,
+  normalizeWinPathKey,
+  openSourceMailInMarhHub,
+  registerMarhHubProjectFolder,
+  sendFilesViaMarhHub,
+} from './MarhHubBridge';
 import { broadcastDragStart, broadcastDragEnd, getDragPayload, consumeDragPayload, isNativeDragSupported, startNativeFileDrag, resolveExternalDropPaths, decideExternalDropOp } from '../utils/crossWindowDrag';
 
 const isMarkdownOrText = (fileName: string) => {
@@ -188,6 +197,8 @@ const FileList = memo(function FileList({
   const oneDriveSubmenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [openingFiles, setOpeningFiles] = useState<Set<string>>(new Set());
   const [pdfMergePaths, setPdfMergePaths] = useState<string[] | null>(null);
+  const [provenanceMap, setProvenanceMap] = useState<Record<string, MarhHubProvenanceInfo>>({});
+  const [safePackageModalPaths, setSafePackageModalPaths] = useState<string[] | null>(null);
   
   const lastCtrlATimeRef = useRef<number>(0);
 
@@ -287,6 +298,10 @@ const FileList = memo(function FileList({
   const rootRef = useRef<HTMLDivElement>(null);
   const prevCompressDialogOpen = useRef(compressDialogOpen);
   const prevZipDialogOpen = useRef(zipDialogOpen);
+  const prevMsgDialogOpen = useRef(msgDialogOpen);
+  const prevErrorDialogOpen = useRef(errorDialogOpen);
+  const prevRenamingFileRef = useRef<string | null>(renamingFile);
+  const renameHandledRef = useRef(false);
   const prevPathRef = useRef<string | null>(null);
   const prevSortedPathSetRef = useRef<Set<string>>(new Set());
 
@@ -335,19 +350,61 @@ const FileList = memo(function FileList({
     };
   }, []);
 
+  const restoreListFocus = useCallback((force = false) => {
+    const focusRoot = () => {
+      const root = rootRef.current;
+      if (!root) return;
+      const active = document.activeElement;
+      if (
+        force ||
+        !active ||
+        active === document.body ||
+        active === document.documentElement ||
+        root.contains(active)
+      ) {
+        root.focus({ preventScroll: true });
+      }
+    };
+    focusRoot();
+    requestAnimationFrame(focusRoot);
+  }, []);
+
   useEffect(() => {
     if (prevCompressDialogOpen.current && !compressDialogOpen) {
-      rootRef.current?.focus();
+      restoreListFocus(true);
     }
     prevCompressDialogOpen.current = compressDialogOpen;
-  }, [compressDialogOpen]);
+  }, [compressDialogOpen, restoreListFocus]);
 
   useEffect(() => {
     if (prevZipDialogOpen.current && !zipDialogOpen) {
-      rootRef.current?.focus();
+      restoreListFocus(true);
     }
     prevZipDialogOpen.current = zipDialogOpen;
-  }, [zipDialogOpen]);
+  }, [zipDialogOpen, restoreListFocus]);
+
+  useEffect(() => {
+    if (prevMsgDialogOpen.current && !msgDialogOpen) {
+      restoreListFocus(true);
+    }
+    prevMsgDialogOpen.current = msgDialogOpen;
+  }, [msgDialogOpen, restoreListFocus]);
+
+  useEffect(() => {
+    if (prevErrorDialogOpen.current && !errorDialogOpen) {
+      restoreListFocus(true);
+    }
+    prevErrorDialogOpen.current = errorDialogOpen;
+  }, [errorDialogOpen, restoreListFocus]);
+
+  useEffect(() => {
+    if (renamingFile) {
+      renameHandledRef.current = false;
+    } else if (prevRenamingFileRef.current && !msgDialogOpen && !errorDialogOpen) {
+      restoreListFocus(false);
+    }
+    prevRenamingFileRef.current = renamingFile;
+  }, [renamingFile, msgDialogOpen, errorDialogOpen, restoreListFocus]);
 
   useEffect(() => {
     columnWidthsRef.current = columnWidths;
@@ -1054,12 +1111,18 @@ const FileList = memo(function FileList({
     };
   }, [isSelecting, sortedFiles, onSelectFiles]);
 
-  const handleRename = async () => {
+  const handleRename = async (restoreFocus = false) => {
+    if (renameHandledRef.current) return;
+    renameHandledRef.current = true;
+    let openedDialog = false;
+
     if (!renamingFile || !renameText.trim()) {
       setRenamingFile(null);
+      if (restoreFocus) restoreListFocus(true);
       return;
     }
     if (!checkPathPermission(renamingFile, editableFolders, readonlyFolders)) {
+      openedDialog = true;
       showMessage(t('explorer.permissionError'), t('fileList.permissionWriteError'));
       setRenamingFile(null);
       return;
@@ -1071,6 +1134,7 @@ const FileList = memo(function FileList({
       if (oldPath !== newPath) {
         const isConflict = files.some(f => f.path.toLowerCase() !== oldPath.toLowerCase() && f.name.toLowerCase() === targetName.toLowerCase());
         if (isConflict) {
+          openedDialog = true;
           showMessage(t('explorer.error', { defaultValue: 'Error' }), t('fileList.nameConflict', { defaultValue: 'An item with that name already exists.' }));
           return;
         }
@@ -1083,12 +1147,16 @@ const FileList = memo(function FileList({
       }
     } catch (error) {
       console.error('Failed to rename:', error);
+      openedDialog = true;
       setErrorDialogTitle(t('explorer.error', { defaultValue: 'Error' }));
       setErrorDialogMessage(t('fileList.renameFailed', { defaultValue: 'Failed to rename item.' }));
       setErrorDialogDetails(String(error));
       setErrorDialogOpen(true);
     } finally {
       setRenamingFile(null);
+      if (!openedDialog) {
+        restoreListFocus(restoreFocus);
+      }
     }
   };
 
@@ -2042,6 +2110,7 @@ const FileList = memo(function FileList({
     }
 
     if (e.key === 'F2' && selectedFiles.size === 1) {
+      e.preventDefault();
       const filePath = Array.from(selectedFiles)[0];
       if (!checkPathPermission(filePath, editableFolders, readonlyFolders)) {
         e.preventDefault();
@@ -2383,9 +2452,61 @@ const FileList = memo(function FileList({
     );
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!path || path === 'My PC' || filesOverride) {
+      setProvenanceMap({});
+      return;
+    }
+    lookupFolderProvenance(path).then((map) => {
+      if (!cancelled) setProvenanceMap(map);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [path, version, filesOverride]);
+
+  const selectedProvenance = useMemo(() => {
+    if (selectedFiles.size !== 1) return null;
+    const onlyPath = Array.from(selectedFiles)[0];
+    return provenanceMap[normalizeWinPathKey(onlyPath)] || null;
+  }, [selectedFiles, provenanceMap]);
+
   const renderCell = (file: FileData, colKey: string) => {
     switch (colKey) {
-      case 'name': return <><FileIcon name={file.name} path={file.path} isDirectory={file.isDirectory} isLoading={openingFiles.has(file.path)} /><span title={file.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, opacity: openingFiles.has(file.path) ? 0.5 : 1 }}>{file.name}</span></>;
+      case 'name': {
+        const prov = provenanceMap[normalizeWinPathKey(file.path)];
+        return (
+          <>
+            <FileIcon name={file.name} path={file.path} isDirectory={file.isDirectory} isLoading={openingFiles.has(file.path)} />
+            <span title={file.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, opacity: openingFiles.has(file.path) ? 0.5 : 1 }}>{file.name}</span>
+            {prov && (
+              <span
+                title={`MarhHub Source Mail\nFrom: ${prov.senderName || prov.senderAddress}\nSubject: ${prov.subject}\nClick to open in MarhHub`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openSourceMailInMarhHub(prov.messageId, prov.subject).catch((err) =>
+                    showMessage('MarhHub Error', String(err))
+                  );
+                }}
+                style={{
+                  marginLeft: '6px',
+                  padding: '1px 5px',
+                  borderRadius: '4px',
+                  fontSize: '0.68rem',
+                  backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                  color: '#38bdf8',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                Mail
+              </span>
+            )}
+          </>
+        );
+      }
       case 'size': return <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'right' }}>{formatSize(file.size, file.isDirectory)}</span>;
       case 'type': return <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{file.type}</span>;
       case 'birthtime': return <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'center' }}>{formatDate(file.birthtime)}</span>;
@@ -2508,10 +2629,18 @@ const FileList = memo(function FileList({
                           }}
                           onKeyDown={(e) => {
                             e.stopPropagation();
-                            if (e.key === 'Enter') handleRename();
-                            if (e.key === 'Escape') setRenamingFile(null);
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleRename(true);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              renameHandledRef.current = true;
+                              setRenamingFile(null);
+                              restoreListFocus(true);
+                            }
                           }}
-                          onBlur={handleRename}
+                          onBlur={() => handleRename(false)}
                           onClick={(e) => e.stopPropagation()}
                           style={{
                             flex: 1,
@@ -2546,6 +2675,36 @@ const FileList = memo(function FileList({
                 <strong>{selectedFiles.size}</strong> selected
                 {selectedTotalSize > 0 ? <span style={{ marginLeft: '4px', color: '#38bdf8' }}>({formatSize(selectedTotalSize, false)})</span> : null}
               </div>
+            </>
+          )}
+          {selectedProvenance && (
+            <>
+              <span style={{ color: 'rgba(255,255,255,0.2)' }}>•</span>
+              <button
+                type="button"
+                className="mhz-statusbar-item"
+                onClick={() => {
+                  openSourceMailInMarhHub(selectedProvenance.messageId, selectedProvenance.subject).catch((err) =>
+                    showMessage('MarhHub Error', String(err))
+                  );
+                }}
+                title={`Open original email in MarhHub\nFrom: ${selectedProvenance.senderName || selectedProvenance.senderAddress}\nSubject: ${selectedProvenance.subject}`}
+                style={{
+                  background: 'rgba(56, 189, 248, 0.14)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  color: '#7dd3fc',
+                  borderRadius: '4px',
+                  padding: '1px 7px',
+                  fontSize: '0.73rem',
+                  cursor: 'pointer',
+                  maxWidth: '420px',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                From: {selectedProvenance.senderName || selectedProvenance.senderAddress} · {selectedProvenance.subject}
+              </button>
             </>
           )}
         </div>
@@ -2725,6 +2884,63 @@ const FileList = memo(function FileList({
                   {onAddToQuickAccess && (
                     <div className="context-menu-item" onClick={() => { onAddToQuickAccess(Array.from(selectedFiles)[0]); setContextMenu(null); }} style={{ padding: '2px 10px' }}>
                       <span>{t('contextMenu.addToQuickAccess', { defaultValue: 'Add to Quick Access' })}</span>
+                    </div>
+                  )}
+                  <div
+                    className="context-menu-item"
+                    onClick={() => {
+                      const folderPath = Array.from(selectedFiles)[0];
+                      const suggested = folderPath.replace(/\\+$/, '').split(/[\\/]/).pop() || '';
+                      setContextMenu(null);
+                      registerMarhHubProjectFolder(folderPath, suggested).catch((err) =>
+                        showMessage('MarhHub Error', String(err))
+                      );
+                    }}
+                    style={{ padding: '2px 10px' }}
+                  >
+                    <span>Register as MarhHub Project Folder</span>
+                  </div>
+                </>
+              )}
+              {selectedFiles.size > 0 && (
+                <>
+                  <div className="context-menu-divider" style={{ margin: '3px 0' }} />
+                  <div
+                    className="context-menu-item"
+                    onClick={() => {
+                      const targets = Array.from(selectedFiles);
+                      setContextMenu(null);
+                      sendFilesViaMarhHub(targets).catch((err) =>
+                        showMessage('MarhHub Error', String(err))
+                      );
+                    }}
+                    style={{ padding: '2px 10px' }}
+                  >
+                    <span>Send via MarhHub</span>
+                  </div>
+                  <div
+                    className="context-menu-item"
+                    onClick={() => {
+                      const targets = Array.from(selectedFiles);
+                      setContextMenu(null);
+                      setSafePackageModalPaths(targets);
+                    }}
+                    style={{ padding: '2px 10px' }}
+                  >
+                    <span>Safe Package &amp; Send via MarhHub...</span>
+                  </div>
+                  {selectedProvenance && (
+                    <div
+                      className="context-menu-item"
+                      onClick={() => {
+                        setContextMenu(null);
+                        openSourceMailInMarhHub(selectedProvenance.messageId, selectedProvenance.subject).catch((err) =>
+                          showMessage('MarhHub Error', String(err))
+                        );
+                      }}
+                      style={{ padding: '2px 10px', color: '#38bdf8' }}
+                    >
+                      <span>Open Source Mail in MarhHub</span>
                     </div>
                   )}
                 </>
@@ -3576,6 +3792,15 @@ const FileList = memo(function FileList({
         </div>,
         document.body
       )}
+      <SafePackageMarhHubModal
+        open={safePackageModalPaths !== null}
+        paths={safePackageModalPaths || []}
+        onClose={() => {
+          setSafePackageModalPaths(null);
+          restoreListFocus(true);
+        }}
+        onError={(msg) => showMessage('MarhHub Error', msg)}
+      />
       <PdfMergeDialog
         isOpen={pdfMergePaths !== null}
         initialPaths={pdfMergePaths || []}
