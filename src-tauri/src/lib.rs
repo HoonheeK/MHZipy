@@ -2394,6 +2394,62 @@ fn focus_webview_window(win: &tauri::WebviewWindow) {
     }
 }
 
+/// Windows 전역 단축키(Ctrl+Shift+Z)를 등록하여 Tray 숨김/표시를 토글합니다.
+#[cfg(target_os = "windows")]
+fn register_global_activate_hotkey(app_handle: AppHandle) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(hwnd: isize, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hwnd: isize, id: i32) -> i32;
+    }
+
+    const HOTKEY_ID: i32 = 1;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const VK_Z: u32 = 0x5A;
+    const WM_HOTKEY: u32 = 0x0312;
+
+    std::thread::spawn(move || {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetMessageW, MSG};
+
+        unsafe {
+            if RegisterHotKey(0, HOTKEY_ID, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_Z) == 0 {
+                eprintln!(
+                    "[global-hotkey] Failed to register Ctrl+Shift+Z (it may already be in use by another application)."
+                );
+                return;
+            }
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND(0), 0, 0).0 > 0 {
+                if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
+                    let handle = app_handle.clone();
+                    let _ = app_handle.run_on_main_thread(move || {
+                        if let Some(window) = handle.get_webview_window("main") {
+                            let is_visible = window.is_visible().unwrap_or(false);
+                            let is_minimized = window.is_minimized().unwrap_or(false);
+                            let is_foreground = window
+                                .hwnd()
+                                .map(|hwnd| GetForegroundWindow() == HWND(hwnd.0 as isize))
+                                .unwrap_or_else(|_| window.is_focused().unwrap_or(false));
+
+                            if is_visible && !is_minimized && is_foreground {
+                                let _ = window.hide();
+                            } else {
+                                focus_webview_window(&window);
+                            }
+                        }
+                    });
+                }
+            }
+
+            let _ = UnregisterHotKey(0, HOTKEY_ID);
+        }
+    });
+}
+
 /// Tray 상주 중 PDF를 즉시 열 수 있도록 백그라운드에서 숨겨진 PDF 뷰어 윈도우 1개를 미리 예열(Pre-warm)합니다.
 fn prewarm_pdf_viewer_with_delay(app: AppHandle, delay_ms: u64) {
     std::thread::spawn(move || {
@@ -6265,7 +6321,13 @@ pub fn run() {
 
                 // --- System Tray Setup ---
                 let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-                let show_i = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
+                let show_i = MenuItem::with_id(
+                    app,
+                    "show",
+                    "Show Window (Ctrl+Shift+Z)",
+                    true,
+                    None::<&str>,
+                )?;
                 let separator = PredefinedMenuItem::separator(app)?;
                 
                 let auto_start_enabled = is_auto_start_enabled();
@@ -6286,7 +6348,7 @@ pub fn run() {
                 let auto_start_ref = auto_start_i.clone();
                 let _tray = TrayIconBuilder::new()
                     .icon(app.default_window_icon().unwrap().clone())
-                    .tooltip("MHZipy")
+                    .tooltip("MHZipy (Ctrl+Shift+Z)")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -6295,8 +6357,7 @@ pub fn run() {
                         }
                         "show" => {
                             if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
+                                focus_webview_window(&window);
                             }
                         }
                         "auto_start" => {
@@ -6319,13 +6380,16 @@ pub fn run() {
                                 if window.is_visible().unwrap_or(false) {
                                     let _ = window.hide();
                                 } else {
-                                    let _ = window.show();
-                                    let _ = window.set_focus();
+                                    focus_webview_window(&window);
                                 }
                             }
                         }
                     })
                     .build(app)?;
+
+                // --- Global Shortcut (Ctrl+Shift+Z): Tray 상주 상태에서 MHZipy 활성화 ---
+                #[cfg(target_os = "windows")]
+                register_global_activate_hotkey(app.handle().clone());
             }
 
             marhhub_bridge::register_mhzipy_registry_info();
