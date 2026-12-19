@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, memo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { checkPathPermission } from '../command/fileOperations';
 import { getDragPayload, consumeDragPayload, resolveExternalDropPaths, decideExternalDropOp } from '../utils/crossWindowDrag';
+import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
 
 const folderNameCollator = new Intl.Collator(undefined, { numeric: true });
 
@@ -519,6 +520,23 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
         } else {
           showMessage?.('Permission Error', 'You do not have permission to rename this item.');
         }
+      }
+      return;
+    }
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (onContextMenu) {
+        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        const syntheticEvent = {
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          clientX: Math.round(rect.left + 40),
+          clientY: Math.round(rect.bottom + 2),
+        } as React.MouseEvent;
+        onContextMenu(syntheticEvent, path);
+        highlightFirstContextMenuItem();
       }
       return;
     }

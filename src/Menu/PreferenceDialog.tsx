@@ -1,10 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import './PreferenceDialog.css';
 
 interface PreferenceDialogProps {
   isOpen: boolean;
+  standalone?: boolean;
   onClose: () => void;
   initialDefaultPath?: string;
   initialQuickAccessFolders?: string[];
@@ -21,7 +23,7 @@ interface PreferenceDialogProps {
   initialPdfExportPath?: string;
   licenseInfo?: any;
   onActivateLicense?: (email: string, code: string) => Promise<void>;
-  onSave: (newDefaultPath: string, newQuickAccess?: string[], newEditable?: string[], newReadonly?: string[], newColumnSettings?: { key: string; visible: boolean }[], newLanguage?: string, newUsePdfWorker?: boolean, newLicenseEmail?: string, newLicenseCode?: string, newDisableUpdateCheck?: boolean, newPdfExportPath?: string, newUseImageViewer?: boolean, newUseVideoPlayer?: boolean) => void;
+  onSave: (newDefaultPath: string, newQuickAccess?: string[], newEditable?: string[], newReadonly?: string[], newColumnSettings?: { key: string; visible: boolean }[], newLanguage?: string, newUsePdfWorker?: boolean, newLicenseEmail?: string, newLicenseCode?: string, newDisableUpdateCheck?: boolean, newPdfExportPath?: string, newUseImageViewer?: boolean, newUseVideoPlayer?: boolean) => void | Promise<void>;
 }
 
 const DEFAULT_COLUMN_SETTINGS = [
@@ -34,7 +36,7 @@ const DEFAULT_COLUMN_SETTINGS = [
   { key: 'path', visible: true },
 ];
 
-export default function PreferenceDialog({ isOpen, onClose, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, licenseInfo: _licenseInfo, onActivateLicense: _onActivateLicense, onSave }: PreferenceDialogProps) {
+export default function PreferenceDialog({ isOpen, standalone = false, onClose, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, licenseInfo: _licenseInfo, onActivateLicense: _onActivateLicense, onSave }: PreferenceDialogProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<'General' | 'Folder'>('General');
   const [path, setPath] = useState(initialDefaultPath || '');
@@ -106,7 +108,13 @@ export default function PreferenceDialog({ isOpen, onClose, initialDefaultPath, 
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     // Prevent dragging if clicking on the close button
-    if ((e.target as HTMLElement).tagName.toLowerCase() === 'button') {
+    if ((e.target as HTMLElement).closest('button')) {
+      return;
+    }
+    if (standalone) {
+      if (e.button === 0) {
+        getCurrentWindow().startDragging().catch(() => {});
+      }
       return;
     }
     setIsDragging(true);
@@ -166,11 +174,11 @@ export default function PreferenceDialog({ isOpen, onClose, initialDefaultPath, 
     setList(list.filter((f) => f !== folder));
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     // Ensure editable/readonly do not contain the same paths: editable takes precedence
     const finalEditable = Array.from(new Set(editable));
     const finalReadonly = Array.from(new Set(readonly.filter(r => !finalEditable.includes(r))));
-    onSave(path, initialQuickAccessFolders, finalEditable, finalReadonly, columnSettings, language, usePdfWorker, licenseEmail, licenseCode, disableUpdateCheck, pdfExportPath, useImageViewer, useVideoPlayer);
+    await onSave(path, initialQuickAccessFolders, finalEditable, finalReadonly, columnSettings, language, usePdfWorker, licenseEmail, licenseCode, disableUpdateCheck, pdfExportPath, useImageViewer, useVideoPlayer);
     onClose();
   };
 
@@ -222,15 +230,16 @@ export default function PreferenceDialog({ isOpen, onClose, initialDefaultPath, 
   );
 
   return (
-    <div className="preference-overlay">
+    <div className={standalone ? 'preference-standalone' : 'preference-overlay'}>
       <div
-        className="preference-modal"
-        style={{ transform: `translate(${position.x}px, ${position.y}px)` }}
+        className={`preference-modal ${standalone ? 'standalone' : ''}`}
+        style={standalone ? undefined : { transform: `translate(${position.x}px, ${position.y}px)` }}
       >
         <div
           className="preference-header"
+          data-tauri-drag-region={standalone ? true : undefined}
           onMouseDown={handleMouseDown}
-          style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+          style={{ cursor: standalone ? 'default' : (isDragging ? 'grabbing' : 'grab') }}
         >
           <h3 style={{ pointerEvents: 'none' }}>{t('preferences.title')}</h3>
           <button className="close-btn" onClick={onClose}>&times;</button>

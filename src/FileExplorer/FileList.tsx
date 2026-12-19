@@ -13,6 +13,9 @@ import { PdfMergeDialog } from '../PDFViewer/PdfMergeDialog';
 import { openMarkdownInWindow } from '../MarkdownEditor/openMarkdownInWindow';
 import { openImageInWindow } from '../ImageViewer/openImageInWindow';
 import { openVideoInWindow } from '../VideoPlayer/openVideoInWindow';
+import { openZipInWindow } from '../ZipViewer/openZipInWindow';
+import { openPropertiesWindow } from '../PropertiesDialog/openPropertiesWindow';
+import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
 import { openPowerShellManagerWindow } from '../PowerShellManager/openPowerShellManagerWindow';
 import MessageDialog from '../common/MessageDialog';
 import ConfirmDialog from '../common/ConfirmDialog';
@@ -79,6 +82,7 @@ interface FileListProps {
   filesOverride?: FileData[];
   editableFolders?: string[];
   readonlyFolders?: string[];
+  allowedPaths?: string[];
   autoFitTrigger?: number;
   enableAutoResize?: boolean;
   columnSettings?: { key: string; visible: boolean }[];
@@ -93,6 +97,7 @@ interface FileListProps {
   pdfExportPath?: string;
   onSetDefault?: (path: string) => void;
   onAddToQuickAccess?: (paths: string | string[]) => void;
+  onGoBack?: () => void;
 }
 
 interface FileData {
@@ -146,6 +151,7 @@ const FileList = memo(function FileList({
   filesOverride,
   editableFolders,
   readonlyFolders,
+  allowedPaths,
   autoFitTrigger,
   enableAutoResize = false,
   columnSettings,
@@ -159,10 +165,12 @@ const FileList = memo(function FileList({
   useVideoPlayer = true,
   pdfExportPath,
   onSetDefault,
-  onAddToQuickAccess
+  onAddToQuickAccess,
+  onGoBack
 }: FileListProps) {
   const { t } = useTranslation();
   const [files, setFiles] = useState<FileData[]>([]);
+  const [loadedPath, setLoadedPath] = useState<string | null>(null);
   const [lastSelectedIndex, setLastSelectedIndex] = useState<number | null>(null);
   const [anchorIndex, setAnchorIndex] = useState<number | null>(null);
   const [sortConfig, setSortConfig] = useState<{ key: SortKey; direction: SortDirection }>({
@@ -195,6 +203,12 @@ const FileList = memo(function FileList({
   const [oneDriveMenuOpen, setOneDriveMenuOpen] = useState(false);
   const [oneDriveMenuPos, setOneDriveMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const oneDriveSubmenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [marhHubMenuOpen, setMarhHubMenuOpen] = useState(false);
+  const [marhHubMenuPos, setMarhHubMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const marhHubSubmenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [createMenuPos, setCreateMenuPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const createSubmenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [openingFiles, setOpeningFiles] = useState<Set<string>>(new Set());
   const [pdfMergePaths, setPdfMergePaths] = useState<string[] | null>(null);
   const [provenanceMap, setProvenanceMap] = useState<Record<string, MarhHubProvenanceInfo>>({});
@@ -204,15 +218,15 @@ const FileList = memo(function FileList({
 
   // Zip Dialog State
   const [zipDialogOpen, setZipDialogOpen] = useState(false);
-  const [zipPath, setZipPath] = useState<string | null>(null);
-  const [zipEntries, setZipEntries] = useState<{ name: string; isDir: boolean; size: number; isEncrypted: boolean }[]>([]);
+  const [zipPath] = useState<string | null>(null);
+  const [zipEntries] = useState<{ name: string; isDir: boolean; size: number; isEncrypted: boolean }[]>([]);
   const [selectedZipEntries, setSelectedZipEntries] = useState<Set<string>>(new Set());
   const [zipDialogPos, setZipDialogPos] = useState({ x: 100, y: 100 });
   const [zipDialogSize, setZipDialogSize] = useState({ width: 600, height: 500 });
   const [extractPath, setExtractPath] = useState('');
   const [extractToSubfolder, setExtractToSubfolder] = useState(false);
   const [extractPassword, setExtractPassword] = useState('');
-  const [isZipEncrypted, setIsZipEncrypted] = useState(false);
+  const [isZipEncrypted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [extractProgress, setExtractProgress] = useState<{ total: number; processed: number; filename: string; startTime: number } | null>(null);
@@ -304,6 +318,26 @@ const FileList = memo(function FileList({
   const renameHandledRef = useRef(false);
   const prevPathRef = useRef<string | null>(null);
   const prevSortedPathSetRef = useRef<Set<string>>(new Set());
+  const lastSelectionByFolderRef = useRef<Map<string, string>>(new Map());
+  const pendingRestoreSelectRef = useRef<{ folderNorm: string; targetNorm: string } | null>(null);
+
+  const normPathKey = useCallback((p: string) => {
+    const cleaned = (p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    return cleaned;
+  }, []);
+
+  // Remember the last selected item per folder so Backspace / Alt+Left restores it
+  useEffect(() => {
+    if (!path || selectedFiles.size === 0) return;
+    const folderNorm = normPathKey(path);
+    const firstSelected = Array.from(selectedFiles)[0];
+    if (firstSelected) {
+      const selNorm = normPathKey(firstSelected);
+      if (selNorm.startsWith(folderNorm + '\\')) {
+        lastSelectionByFolderRef.current.set(folderNorm, selNorm);
+      }
+    }
+  }, [path, selectedFiles, normPathKey]);
 
   // 가상 스크롤 상태 (대용량 폴더 렌더링 최적화)
   const [scrollTop, setScrollTop] = useState(0);
@@ -458,6 +492,33 @@ const FileList = memo(function FileList({
     
     const isPathChanged = prevPathRef.current !== path;
     if (isPathChanged) {
+      const prevFolder = prevPathRef.current;
+      const newFolderNorm = normPathKey(path);
+      if (prevFolder) {
+        const prevFolderNorm = normPathKey(prevFolder);
+        if (prevFolderNorm.startsWith(newFolderNorm + '\\')) {
+          const remainder = prevFolderNorm.slice(newFolderNorm.length + 1);
+          const directChild = remainder.split('\\')[0];
+          if (directChild) {
+            pendingRestoreSelectRef.current = {
+              folderNorm: newFolderNorm,
+              targetNorm: `${newFolderNorm}\\${directChild}`,
+            };
+          } else {
+            pendingRestoreSelectRef.current = null;
+          }
+        } else if (lastSelectionByFolderRef.current.has(newFolderNorm)) {
+          pendingRestoreSelectRef.current = {
+            folderNorm: newFolderNorm,
+            targetNorm: lastSelectionByFolderRef.current.get(newFolderNorm)!,
+          };
+        } else {
+          pendingRestoreSelectRef.current = null;
+        }
+      } else {
+        pendingRestoreSelectRef.current = null;
+      }
+
       setLastSelectedIndex(null);
       setAnchorIndex(null);
       lastSubDirSnapshotRef.current = null;
@@ -469,6 +530,58 @@ const FileList = memo(function FileList({
 
     const loadFiles = async () => {
       try {
+        if (path === 'My PC') {
+          let driveItems: FileData[];
+          if (allowedPaths && allowedPaths.length > 0) {
+            driveItems = allowedPaths.map((p) => ({
+              name: p.replace(/[/\\]$/, '').split(/[/\\]/).pop() || p,
+              path: p,
+              size: 0,
+              extension: '',
+              type: 'File folder',
+              mtime: null,
+              birthtime: null,
+              atime: null,
+              readonly: false,
+              isDirectory: true,
+            }));
+          } else {
+            const drives = await invoke<string[]>('get_available_drives');
+            if (!isMounted) return;
+            driveItems = drives.map((drive) => {
+              let name = drive;
+              let type = 'Local Disk';
+              if (drive.toLowerCase().includes('onedrive')) {
+                name = drive.replace(/[/\\]$/, '').split(/[/\\]/).pop() || 'OneDrive';
+                type = 'Cloud Drive';
+              } else if (drive.endsWith(':\\') || drive.endsWith(':/')) {
+                name = `Local Disk (${drive.replace(/[\\/]$/, '')})`;
+                type = 'Local Disk';
+              } else {
+                name = drive.replace(/[/\\]$/, '').split(/[/\\]/).pop() || drive;
+                type = 'Drive';
+              }
+              return {
+                name,
+                path: drive,
+                size: 0,
+                extension: '',
+                type,
+                mtime: null,
+                birthtime: null,
+                atime: null,
+                readonly: false,
+                isDirectory: true,
+              };
+            });
+          }
+          if (isMounted) {
+            setFiles(driveItems);
+            setLoadedPath(path);
+          }
+          return;
+        }
+
         const entries = await invoke<any[]>('read_directory', { path });
         if (!isMounted) return;
 
@@ -495,6 +608,7 @@ const FileList = memo(function FileList({
 
         if (isMounted) {
           setFiles(filesWithStats);
+          setLoadedPath(path);
 
           // 워처 변경 시 하위 폴더 구성이 실제로 바뀐 경우에만 상위 FolderTree의 해당 폴더만 갱신
           subDirNames.sort();
@@ -509,6 +623,7 @@ const FileList = memo(function FileList({
         if (isMounted) {
           console.error('Failed to read files:', error);
           setFiles([]);
+          setLoadedPath(path);
         }
       }
     };
@@ -516,7 +631,7 @@ const FileList = memo(function FileList({
     return () => {
       isMounted = false;
     };
-  }, [path, version, refreshTrigger, Boolean(filesOverride)]);
+  }, [path, version, refreshTrigger, Boolean(filesOverride), allowedPaths]);
 
   const renamingFileRef = useRef(renamingFile);
   useEffect(() => {
@@ -943,6 +1058,32 @@ const FileList = memo(function FileList({
     prevSortedPathSetRef.current = sortedPathSet;
   }, [sortedFiles, sortedPathSet, selectedFiles, lastSelectedIndex, onSelectFiles, scrollRowIntoView]);
 
+  // Restore selection to the exited child folder (or last selected item) after navigating back/up
+  useEffect(() => {
+    const pending = pendingRestoreSelectRef.current;
+    if (!pending || !path || !loadedPath) return;
+    const currentFolderNorm = normPathKey(path);
+    if (pending.folderNorm !== currentFolderNorm) return;
+
+    // Wait until read_directory for the new `path` has actually completed (never run on stale child files)
+    if (normPathKey(loadedPath) !== currentFolderNorm) return;
+
+    pendingRestoreSelectRef.current = null;
+    const idx = sortedFiles.findIndex((f) => normPathKey(f.path) === pending.targetNorm);
+    if (idx !== -1) {
+      const targetFile = sortedFiles[idx];
+      onSelectFiles(new Set([targetFile.path]));
+      setLastSelectedIndex(idx);
+      setAnchorIndex(idx);
+      scrollRowIntoView(idx, targetFile.path);
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body || rootRef.current?.contains(document.activeElement)) {
+          rootRef.current?.focus();
+        }
+      });
+    }
+  }, [sortedFiles, path, loadedPath, normPathKey, onSelectFiles, scrollRowIntoView]);
+
   const formatSize = (bytes: number, isDir?: boolean) => {
     if (isDir) return '';
     if (bytes === 0) return '0 B';
@@ -963,6 +1104,8 @@ const FileList = memo(function FileList({
       setContextMenu(null);
       setBuiltInAppMenuOpen(false);
       setOneDriveMenuOpen(false);
+      setMarhHubMenuOpen(false);
+      setCreateMenuOpen(false);
     };
     window.addEventListener('click', handleClose);
     window.addEventListener('mhz-close-context-menu', handleClose);
@@ -1257,6 +1400,125 @@ const FileList = memo(function FileList({
     }
   };
 
+  const handleCreateOfficeFile = async (kind: 'docx' | 'xlsx' | 'pptx') => {
+    if (!path || path === 'My PC' || path.length < 3) return;
+    if (!checkPathPermission(path, editableFolders, readonlyFolders)) {
+      showMessage(t('explorer.permissionError'), t('fileList.permissionWriteError'));
+      return;
+    }
+    setCreateMenuOpen(false);
+    setContextMenu(null);
+
+    const prefixMap: Record<'docx' | 'xlsx' | 'pptx', string> = {
+      docx: 'New Word Document',
+      xlsx: 'New Excel Worksheet',
+      pptx: 'New PowerPoint Presentation',
+    };
+    const prefix = prefixMap[kind];
+    let newName = `${prefix}.${kind}`;
+    let counter = 2;
+
+    const existingNames = new Set(files.map(f => f.name.toLowerCase()));
+    while (existingNames.has(newName.toLowerCase())) {
+      newName = `${prefix} (${counter}).${kind}`;
+      counter++;
+    }
+
+    try {
+      const newPath = await join(path, newName);
+      suppressWatcherUntilRef.current = Date.now() + 600;
+      await invoke('create_office_file', { filePath: newPath, kind });
+      const newFileData: FileData = {
+        name: newName,
+        path: newPath,
+        size: 0,
+        extension: kind,
+        type: `${kind.toUpperCase()} File`,
+        mtime: new Date(),
+        birthtime: new Date(),
+        atime: new Date(),
+        readonly: false,
+        isDirectory: false,
+      };
+      setFiles(prev => [...prev, newFileData]);
+      setRenamingFile(newPath);
+      setRenameText(newName);
+      onSelectFiles(new Set([newPath]));
+      setVersion(v => v + 1);
+    } catch (error) {
+      console.error('Failed to create office file:', error);
+      setErrorDialogTitle(t('explorer.error', { defaultValue: 'Error' }));
+      setErrorDialogMessage(t('fileList.createFileFailed', { defaultValue: 'Could not create file.' }));
+      setErrorDialogDetails(String(error));
+      setErrorDialogOpen(true);
+    }
+  };
+
+  const handleCreateShortcut = async () => {
+    if (!path || path === 'My PC' || path.length < 3) return;
+    if (selectedFiles.size === 0) return;
+    if (!checkPathPermission(path, editableFolders, readonlyFolders)) {
+      showMessage(t('explorer.permissionError'), t('fileList.permissionWriteError'));
+      return;
+    }
+    setCreateMenuOpen(false);
+    setContextMenu(null);
+
+    const targets = Array.from(selectedFiles);
+    const existingNames = new Set(files.map(f => f.name.toLowerCase()));
+    const createdItems: FileData[] = [];
+
+    try {
+      suppressWatcherUntilRef.current = Date.now() + 800;
+      for (const targetPath of targets) {
+        const fileData = sortedFiles.find(f => f.path === targetPath) || filesOverride?.find(f => f.path === targetPath);
+        const rawName = fileData?.name || targetPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Item';
+        const stem = !fileData?.isDirectory && rawName.includes('.')
+          ? rawName.replace(/\.[^.]+$/, '')
+          : rawName;
+
+        let linkName = `${stem} - Shortcut.lnk`;
+        let counter = 2;
+        while (existingNames.has(linkName.toLowerCase())) {
+          linkName = `${stem} - Shortcut (${counter}).lnk`;
+          counter++;
+        }
+        existingNames.add(linkName.toLowerCase());
+
+        const shortcutPath = await join(path, linkName);
+        await invoke('create_shortcut', { targetPath, shortcutPath });
+        createdItems.push({
+          name: linkName,
+          path: shortcutPath,
+          size: 0,
+          extension: 'lnk',
+          type: 'LNK File',
+          mtime: new Date(),
+          birthtime: new Date(),
+          atime: new Date(),
+          readonly: false,
+          isDirectory: false,
+        });
+      }
+
+      if (createdItems.length > 0) {
+        setFiles(prev => [...prev, ...createdItems]);
+        if (createdItems.length === 1) {
+          setRenamingFile(createdItems[0].path);
+          setRenameText(createdItems[0].name);
+        }
+        onSelectFiles(new Set(createdItems.map(item => item.path)));
+        setVersion(v => v + 1);
+      }
+    } catch (error) {
+      console.error('Failed to create shortcut:', error);
+      setErrorDialogTitle(t('explorer.error', { defaultValue: 'Error' }));
+      setErrorDialogMessage(t('fileList.createShortcutFailed', { defaultValue: 'Could not create shortcut.' }));
+      setErrorDialogDetails(String(error));
+      setErrorDialogOpen(true);
+    }
+  };
+
   useEffect(() => {
     if (renamingFile) {
       const idx = sortedFiles.findIndex((f) => f.path === renamingFile);
@@ -1406,10 +1668,13 @@ const FileList = memo(function FileList({
     canExtractHere,
     canWriteToCurrentPath,
     hasFilesOverride: Boolean(filesOverride),
+    hasSelectedFiles: selectedFiles.size > 0,
     performCompress,
     performExtract,
     handleCreateFolder,
     handleCreateFile,
+    handleCreateOfficeFile,
+    handleCreateShortcut,
     showMessage,
     t,
   });
@@ -1418,10 +1683,13 @@ const FileList = memo(function FileList({
     canExtractHere,
     canWriteToCurrentPath,
     hasFilesOverride: Boolean(filesOverride),
+    hasSelectedFiles: selectedFiles.size > 0,
     performCompress,
     performExtract,
     handleCreateFolder,
     handleCreateFile,
+    handleCreateOfficeFile,
+    handleCreateShortcut,
     showMessage,
     t,
   };
@@ -1476,6 +1744,38 @@ const FileList = memo(function FileList({
         return;
       }
 
+      if (action === 'new-txt-file') {
+        if (cur.hasFilesOverride) return;
+        if (cur.canWriteToCurrentPath) {
+          cur.handleCreateFile('txt');
+        } else {
+          cur.showMessage(cur.t('explorer.permissionError'), cur.t('fileList.permissionWriteError'));
+        }
+        return;
+      }
+
+      if (action === 'new-docx-file' || action === 'new-xlsx-file' || action === 'new-pptx-file') {
+        if (cur.hasFilesOverride) return;
+        const kind = action === 'new-docx-file' ? 'docx' : action === 'new-xlsx-file' ? 'xlsx' : 'pptx';
+        if (cur.canWriteToCurrentPath) {
+          cur.handleCreateOfficeFile(kind);
+        } else {
+          cur.showMessage(cur.t('explorer.permissionError'), cur.t('fileList.permissionWriteError'));
+        }
+        return;
+      }
+
+      if (action === 'new-shortcut') {
+        if (cur.hasFilesOverride) return;
+        if (!cur.hasSelectedFiles) return;
+        if (cur.canWriteToCurrentPath) {
+          cur.handleCreateShortcut();
+        } else {
+          cur.showMessage(cur.t('explorer.permissionError'), cur.t('fileList.permissionWriteError'));
+        }
+        return;
+      }
+
       if (action === 'compress' && cur.canCompress) {
         cur.performCompress();
       } else if (action === 'extract' && cur.canExtractHere) {
@@ -1520,43 +1820,7 @@ const FileList = memo(function FileList({
   };
 
   const openZipFile = async (file: FileData) => {
-    try {
-      const entries = await invoke<{ name: string; isDir: boolean; size: number; isEncrypted: boolean }[]>('list_zip_contents', { zipPath: file.path });
-      // Sort: Directories first
-      entries.sort((a, b) => (a.isDir === b.isDir ? 0 : a.isDir ? -1 : 1) || a.name.localeCompare(b.name));
-      setZipEntries(entries);
-      setZipPath(file.path);
-
-      const hasEncrypted = entries.some(e => e.isEncrypted);
-      setIsZipEncrypted(hasEncrypted);
-      setExtractPassword(''); // 목록 조회 시에는 암호를 사용하지 않으므로 초기화
-      setShowPassword(false);
-      setExtractError(null);
-
-      if (path) {
-        setExtractPath(path);
-      } else {
-        setExtractPath(await dirname(file.path));
-      }
-      setExtractToSubfolder(false);
-
-      setZipDialogOpen(true);
-      setSelectedZipEntries(new Set());
-
-    } catch (error) {
-      console.error('Failed to list zip contents:', error);
-      setExtractError(String(error));
-      setIsZipEncrypted(true);
-      setZipDialogOpen(true);
-      setZipEntries([]);
-      setZipPath(file.path);
-      setShowPassword(false);
-      // also show detailed modal
-      setErrorDialogTitle('Failed to read ZIP contents');
-      setErrorDialogMessage('An error occurred while reading the ZIP file content. It might be password protected. Please enter the password and try again.');
-      setErrorDialogDetails(String(error));
-      setErrorDialogOpen(true);
-    }
+    await openZipInWindow({ path: file.path, name: file.name });
   };
   openZipFileRef.current = openZipFile;
 
@@ -2085,6 +2349,64 @@ const FileList = memo(function FileList({
       }
       return;
     }
+
+    // Alt+R: Open context menu via keyboard (same as right-click)
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.dispatchEvent(new Event('mhz-close-context-menu'));
+      if (selectedFiles.size > 0) {
+        const selectedRow = containerRef.current?.querySelector<HTMLElement>('.file-list-row.selected');
+        const rect = selectedRow?.getBoundingClientRect() || containerRef.current?.getBoundingClientRect();
+        setContextMenu({
+          x: rect ? Math.round(rect.left + 60) : 200,
+          y: rect ? Math.round(rect.bottom + 2) : 160,
+          type: 'file',
+        });
+      } else {
+        const rect = containerRef.current?.getBoundingClientRect();
+        setContextMenu({
+          x: rect ? Math.round(rect.left + 40) : 200,
+          y: rect ? Math.round(rect.top + 50) : 160,
+          type: 'container',
+        });
+      }
+      highlightFirstContextMenuItem();
+      return;
+    }
+
+    // Alt+Enter: Properties window (selected file(s)/folder(s), or current folder if none selected)
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const targets =
+        selectedFiles.size > 0
+          ? Array.from(selectedFiles)
+          : lastSelectedIndex !== null && sortedFiles[lastSelectedIndex]
+            ? [sortedFiles[lastSelectedIndex].path]
+            : path
+              ? [path]
+              : [];
+      if (targets.length > 0) {
+        openPropertiesWindow(targets);
+      }
+      return;
+    }
+
+    // Backspace: 뒤로 가기 (Alt+Left와 동일, 히스토리가 없으면 상위 폴더로 이동 — 빈 폴더에서도 동작)
+    if (e.key === 'Backspace' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const target = e.target as HTMLElement | null;
+      if (
+        !(target instanceof HTMLInputElement) &&
+        !(target instanceof HTMLTextAreaElement) &&
+        !target?.isContentEditable
+      ) {
+        e.preventDefault();
+        onGoBack?.();
+        return;
+      }
+    }
+
     if (sortedFiles.length === 0) return;
 
     if (e.key === 'Enter') {
@@ -2102,9 +2424,17 @@ const FileList = memo(function FileList({
       }
 
       if (selectedData.length > 0) {
+        const enteringDir = selectedData.length === 1 && selectedData[0].isDirectory;
         await openItems(selectedData);
+        if (enteringDir) {
+          requestAnimationFrame(() => rootRef.current?.focus());
+        }
       } else if (lastSelectedIndex !== null && sortedFiles[lastSelectedIndex]) {
-        await openItem(sortedFiles[lastSelectedIndex]);
+        const targetItem = sortedFiles[lastSelectedIndex];
+        await openItem(targetItem);
+        if (targetItem.isDirectory) {
+          requestAnimationFrame(() => rootRef.current?.focus());
+        }
       }
       return;
     }
@@ -2902,49 +3232,122 @@ const FileList = memo(function FileList({
                   </div>
                 </>
               )}
-              {selectedFiles.size > 0 && (
-                <>
-                  <div className="context-menu-divider" style={{ margin: '3px 0' }} />
-                  <div
-                    className="context-menu-item"
-                    onClick={() => {
-                      const targets = Array.from(selectedFiles);
-                      setContextMenu(null);
-                      sendFilesViaMarhHub(targets).catch((err) =>
-                        showMessage('MarhHub Error', String(err))
-                      );
-                    }}
-                    style={{ padding: '2px 10px' }}
-                  >
-                    <span>Send via MarhHub</span>
-                  </div>
-                  <div
-                    className="context-menu-item"
-                    onClick={() => {
-                      const targets = Array.from(selectedFiles);
-                      setContextMenu(null);
-                      setSafePackageModalPaths(targets);
-                    }}
-                    style={{ padding: '2px 10px' }}
-                  >
-                    <span>Safe Package &amp; Send via MarhHub...</span>
-                  </div>
-                  {selectedProvenance && (
+              {selectedFiles.size > 0 && (() => {
+                const openMarhHubSubmenuAt = (el: HTMLElement) => {
+                  if (marhHubSubmenuTimerRef.current) {
+                    clearTimeout(marhHubSubmenuTimerRef.current);
+                    marhHubSubmenuTimerRef.current = null;
+                  }
+                  setBuiltInAppMenuOpen(false);
+                  setOneDriveMenuOpen(false);
+                  const rect = el.getBoundingClientRect();
+                  const subWidth = 240;
+                  const subHeight = 76;
+                  const left = rect.right + subWidth > window.innerWidth - 8
+                    ? Math.max(8, rect.left - subWidth)
+                    : rect.right - 2;
+                  const top = Math.min(rect.top, Math.max(8, window.innerHeight - subHeight - 8));
+                  setMarhHubMenuPos({ x: left, y: top });
+                  setMarhHubMenuOpen(true);
+                };
+
+                const scheduleCloseMarhHubSubmenu = () => {
+                  if (marhHubSubmenuTimerRef.current) {
+                    clearTimeout(marhHubSubmenuTimerRef.current);
+                  }
+                  marhHubSubmenuTimerRef.current = setTimeout(() => {
+                    setMarhHubMenuOpen(false);
+                  }, 140);
+                };
+
+                return (
+                  <>
+                    <div className="context-menu-divider" style={{ margin: '3px 0' }} />
                     <div
                       className="context-menu-item"
-                      onClick={() => {
-                        setContextMenu(null);
-                        openSourceMailInMarhHub(selectedProvenance.messageId, selectedProvenance.subject).catch((err) =>
-                          showMessage('MarhHub Error', String(err))
-                        );
+                      style={{ padding: '2px 10px' }}
+                      onMouseEnter={(e) => openMarhHubSubmenuAt(e.currentTarget)}
+                      onMouseLeave={scheduleCloseMarhHubSubmenu}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (marhHubMenuOpen) {
+                          setMarhHubMenuOpen(false);
+                        } else {
+                          openMarhHubSubmenuAt(e.currentTarget);
+                        }
                       }}
-                      style={{ padding: '2px 10px', color: '#38bdf8' }}
                     >
-                      <span>Open Source Mail in MarhHub</span>
+                      <span>Send via MarhHub</span>
+                      <span className="shortcut" style={{ marginLeft: '12px' }}>▸</span>
+
+                      {marhHubMenuOpen && createPortal(
+                        <div
+                          className="context-menu"
+                          style={{
+                            position: 'fixed',
+                            left: `${marhHubMenuPos.x}px`,
+                            top: `${marhHubMenuPos.y}px`,
+                            minWidth: '230px',
+                            zIndex: 1400,
+                          }}
+                          onMouseEnter={() => {
+                            if (marhHubSubmenuTimerRef.current) {
+                              clearTimeout(marhHubSubmenuTimerRef.current);
+                              marhHubSubmenuTimerRef.current = null;
+                            }
+                          }}
+                          onMouseLeave={scheduleCloseMarhHubSubmenu}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div
+                            className="context-menu-item"
+                            style={{ padding: '4px 10px' }}
+                            onClick={() => {
+                              const targets = Array.from(selectedFiles);
+                              setMarhHubMenuOpen(false);
+                              setContextMenu(null);
+                              sendFilesViaMarhHub(targets).catch((err) =>
+                                showMessage('MarhHub Error', String(err))
+                              );
+                            }}
+                          >
+                            <span>Send via MarhHub</span>
+                          </div>
+                          <div
+                            className="context-menu-item"
+                            style={{ padding: '4px 10px' }}
+                            onClick={() => {
+                              const targets = Array.from(selectedFiles);
+                              setMarhHubMenuOpen(false);
+                              setContextMenu(null);
+                              setSafePackageModalPaths(targets);
+                            }}
+                          >
+                            <span>Safe Package &amp; Send via MarhHub...</span>
+                          </div>
+                        </div>,
+                        document.body
+                      )}
                     </div>
-                  )}
-                </>
-              )}
+                    {selectedProvenance && (
+                      <div
+                        className="context-menu-item"
+                        onClick={() => {
+                          setMarhHubMenuOpen(false);
+                          setContextMenu(null);
+                          openSourceMailInMarhHub(selectedProvenance.messageId, selectedProvenance.subject).catch((err) =>
+                            showMessage('MarhHub Error', String(err))
+                          );
+                        }}
+                        style={{ padding: '2px 10px', color: '#38bdf8' }}
+                      >
+                        <span>Open Source Mail in MarhHub</span>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {selectedFiles.size > 1 && Array.from(selectedFiles).every(p => sortedFiles.find(f => f.path === p)?.isDirectory || filesOverride?.find(f => f.path === p)?.isDirectory) && onAddToQuickAccess && (
                 <div className="context-menu-item" onClick={() => { onAddToQuickAccess(Array.from(selectedFiles)); setContextMenu(null); }} style={{ padding: '2px 10px' }}>
                   <span>{t('contextMenu.addToQuickAccess', { defaultValue: 'Add to Quick Access' })}</span>
@@ -2967,21 +3370,6 @@ const FileList = memo(function FileList({
                       style={{ padding: '2px 10px' }}
                     >
                       <span>🪟 Open PDF in New Window</span>
-                    </div>
-                  );
-                }
-                if (isMarkdownOrText(fileName)) {
-                  return (
-                    <div
-                      className="context-menu-item"
-                      onClick={async () => {
-                        setContextMenu(null);
-                        if (!(await ensureFilesExist([firstPath]))) return;
-                        await openMarkdownInWindow({ path: firstPath, name: fileName }, { forceNewWindow: true });
-                      }}
-                      style={{ padding: '2px 10px' }}
-                    >
-                      <span>📝 Open in New Editor Window</span>
                     </div>
                   );
                 }
@@ -3325,15 +3713,149 @@ const FileList = memo(function FileList({
           )}
           {contextMenu.type !== 'header' && path && (
             <>
-              <div className={`context-menu-item ${!canWriteToCurrentPath ? 'disabled' : ''}`} onClick={canWriteToCurrentPath ? handleCreateFolder : undefined} style={{ padding: '2px 10px' }}>
-                <span>{t('contextMenu.createFolder')}</span>
-              </div>
-              <div className={`context-menu-item ${!canWriteToCurrentPath ? 'disabled' : ''}`} onClick={canWriteToCurrentPath ? () => handleCreateFile('md') : undefined} style={{ padding: '2px 10px' }}>
-                <span>{t('contextMenu.createMarkdownFile', { defaultValue: 'Create Markdown File' })}</span>
-              </div>
-              <div className={`context-menu-item ${!canWriteToCurrentPath ? 'disabled' : ''}`} onClick={canWriteToCurrentPath ? () => handleCreateFile('txt') : undefined} style={{ padding: '2px 10px' }}>
-                <span>{t('contextMenu.createTextFile', { defaultValue: 'Create Text File' })}</span>
-              </div>
+              {(() => {
+                const canCreateShortcut = canWriteToCurrentPath && contextMenu.type === 'file' && selectedFiles.size > 0;
+
+                const openCreateSubmenuAt = (el: HTMLElement) => {
+                  if (createSubmenuTimerRef.current) {
+                    clearTimeout(createSubmenuTimerRef.current);
+                    createSubmenuTimerRef.current = null;
+                  }
+                  setBuiltInAppMenuOpen(false);
+                  setOneDriveMenuOpen(false);
+                  setMarhHubMenuOpen(false);
+                  const rect = el.getBoundingClientRect();
+                  const subWidth = 220;
+                  const subHeight = 250;
+                  const x = rect.right + subWidth + 8 > window.innerWidth
+                    ? Math.max(8, rect.left - subWidth - 2)
+                    : rect.right + 2;
+                  const y = Math.max(8, Math.min(rect.top - 4, window.innerHeight - subHeight - 8));
+                  setCreateMenuPos({ x, y });
+                  setCreateMenuOpen(true);
+                };
+
+                const scheduleCloseCreateSubmenu = () => {
+                  if (createSubmenuTimerRef.current) {
+                    clearTimeout(createSubmenuTimerRef.current);
+                  }
+                  createSubmenuTimerRef.current = setTimeout(() => {
+                    setCreateMenuOpen(false);
+                  }, 140);
+                };
+
+                return (
+                  <div
+                    className={`context-menu-item ${!canWriteToCurrentPath ? 'disabled' : ''}`}
+                    style={{ padding: '2px 10px' }}
+                    onMouseEnter={(e) => {
+                      if (canWriteToCurrentPath) openCreateSubmenuAt(e.currentTarget);
+                    }}
+                    onMouseLeave={scheduleCloseCreateSubmenu}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!canWriteToCurrentPath) return;
+                      if (createMenuOpen) {
+                        setCreateMenuOpen(false);
+                      } else {
+                        openCreateSubmenuAt(e.currentTarget);
+                      }
+                    }}
+                  >
+                    <span>{t('contextMenu.create', { defaultValue: 'Create' })}</span>
+                    <span className="shortcut" style={{ marginLeft: '12px' }}>▸</span>
+
+                    {createMenuOpen && canWriteToCurrentPath && createPortal(
+                      <div
+                        className="context-menu"
+                        style={{
+                          position: 'fixed',
+                          left: `${createMenuPos.x}px`,
+                          top: `${createMenuPos.y}px`,
+                          minWidth: '215px',
+                          zIndex: 1400,
+                        }}
+                        onMouseEnter={() => {
+                          if (createSubmenuTimerRef.current) {
+                            clearTimeout(createSubmenuTimerRef.current);
+                            createSubmenuTimerRef.current = null;
+                          }
+                        }}
+                        onMouseLeave={scheduleCloseCreateSubmenu}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            handleCreateFolder();
+                          }}
+                        >
+                          <span>📁 {t('contextMenu.createSubFolder', { defaultValue: 'Folder' })}</span>
+                        </div>
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            handleCreateFile('txt');
+                          }}
+                        >
+                          <span>📄 {t('contextMenu.createSubText', { defaultValue: 'Text (.txt)' })}</span>
+                        </div>
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => {
+                            setCreateMenuOpen(false);
+                            handleCreateFile('md');
+                          }}
+                        >
+                          <span>📝 {t('contextMenu.createSubMarkdown', { defaultValue: 'Markdown (.md)' })}</span>
+                        </div>
+
+                        <div className="context-menu-separator" />
+
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => handleCreateOfficeFile('docx')}
+                        >
+                          <span>📘 {t('contextMenu.createSubWord', { defaultValue: 'Word Document (.docx)' })}</span>
+                        </div>
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => handleCreateOfficeFile('xlsx')}
+                        >
+                          <span>📗 {t('contextMenu.createSubExcel', { defaultValue: 'Excel Workbook (.xlsx)' })}</span>
+                        </div>
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={() => handleCreateOfficeFile('pptx')}
+                        >
+                          <span>📙 {t('contextMenu.createSubPowerPoint', { defaultValue: 'PowerPoint (.pptx)' })}</span>
+                        </div>
+
+                        <div className="context-menu-separator" />
+
+                        <div
+                          className={`context-menu-item ${!canCreateShortcut ? 'disabled' : ''}`}
+                          style={{ padding: '4px 10px' }}
+                          onClick={canCreateShortcut ? handleCreateShortcut : undefined}
+                          title={canCreateShortcut ? undefined : 'Right-click a file or folder to create a shortcut'}
+                        >
+                          <span>🔗 {t('contextMenu.createSubShortcut', { defaultValue: 'Shortcut (.lnk)' })}</span>
+                        </div>
+                      </div>,
+                      document.body
+                    )}
+                  </div>
+                );
+              })()}
               {canPaste && (
                 <div
                   className={`context-menu-item ${(!canWriteToCurrentPath && !allowExternalPaste) ? 'disabled' : ''}`}
@@ -3348,6 +3870,30 @@ const FileList = memo(function FileList({
                   <span>{t('contextMenu.paste')}</span> <span className="shortcut">Ctrl+V</span>
                 </div>
               )}
+            </>
+          )}
+          {contextMenu.type !== 'header' && (selectedFiles.size > 0 || path) && (
+            <>
+              <div className="context-menu-separator" />
+              <div
+                className="context-menu-item"
+                onClick={() => {
+                  const targets =
+                    contextMenu.type === 'file' && selectedFiles.size > 0
+                      ? Array.from(selectedFiles)
+                      : path
+                        ? [path]
+                        : [];
+                  setContextMenu(null);
+                  if (targets.length > 0) {
+                    openPropertiesWindow(targets);
+                  }
+                }}
+                style={{ padding: '2px 10px' }}
+              >
+                <span>{t('contextMenu.properties', { defaultValue: 'Properties' })}</span>
+                <span className="shortcut">Alt+Enter</span>
+              </div>
             </>
           )}
         </div>
@@ -3545,11 +4091,11 @@ const FileList = memo(function FileList({
                   }}
                 >
                   <FileIcon name={entry.name} isDirectory={entry.isDir} />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginLeft: '6px' }}>
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginLeft: '6px' }}>
                     {entry.name}
                     {entry.isEncrypted && <span style={{ marginLeft: '6px', fontSize: '0.8em' }}>🔒</span>}
                   </span>
-                  <span style={{ color: '#94a3b8', fontSize: '0.9em' }}>{entry.isDir ? '' : formatSize(entry.size)}</span>
+                  <span style={{ color: '#94a3b8', fontSize: '0.9em', flexShrink: 0, whiteSpace: 'nowrap', marginLeft: '12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{entry.isDir ? '' : formatSize(entry.size)}</span>
                 </li>
               ))}
             </ul>

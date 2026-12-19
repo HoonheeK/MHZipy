@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import FolderTree, { WebFolderBadgeInfo, TreeRefreshSignal, FolderTreeSharedState, normalizeWinPath, cleanDisplayPath, getAncestorPaths } from "./FolderTree";
 import QuickAccessTree from "./QuickAccessTree";
+import { useContextMenuKeyboard } from "./useContextMenuKeyboard";
 import { registerMarhHubProjectFolder } from "./MarhHubBridge";
 import FileList from "./FileList";
 import SearchView from "../SearchView/SearchView";
@@ -63,6 +64,8 @@ interface FileExplorerProps {
   externalSelect?: string;
   pdfExportPath?: string;
   onNavigate?: (path: string) => void;
+  onGoBack?: () => void;
+  canGoBack?: boolean;
   onSelectionStatusChange?: (status: SelectionStatus) => void;
 }
 
@@ -76,9 +79,12 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   externalSelect,
   pdfExportPath,
   onNavigate,
+  onGoBack,
+  canGoBack = false,
   onSelectionStatusChange
 }, ref) {
   const { t } = useTranslation();
+  useContextMenuKeyboard();
   const [selected, setSelected] = useState<string>(externalPath || config.defaultPath || "C:");
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set([externalPath || config.defaultPath || "C:"]));
   const [filesSelected, setFilesSelected] = useState<Set<string>>(new Set());
@@ -107,6 +113,8 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   const [webFoldersCollapsed, setWebFoldersCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('mhz_web_folders_collapsed') === '1';
   });
+  const [qaSearchQuery, setQaSearchQuery] = useState<string>('');
+  const [focusedQaExternalId, setFocusedQaExternalId] = useState<string | null>(null);
   const [webFolderStates, setWebFolderStates] = useState<Record<string, {
     isOpen: boolean;
     subpath: string[];
@@ -1160,6 +1168,101 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     };
   };
 
+  // Tab focus ring: Quick Access Search -> Quick Access Tree -> Folder Tree -> File List -> Quick Access Search
+  useEffect(() => {
+    if (currentView !== 'folder') return;
+
+    const handleTabFocusRing = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (contextMenu || msgDialogOpen || confirmState.open || webFolderEditOpen || renamingTreePath) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      // Do not hijack Tab inside modals, dialogs, or other inputs (e.g. Toolbar address bar / rename inputs)
+      if (activeEl?.closest('.modal-overlay, [role="dialog"], .mhz-dialog, .context-menu, .mhz-toolbar')) {
+        return;
+      }
+      const isQaSearch = activeEl?.getAttribute('data-mhz-tab-stop') === 'qa-search';
+      if (
+        !isQaSearch &&
+        (activeEl instanceof HTMLInputElement ||
+          activeEl instanceof HTMLTextAreaElement ||
+          activeEl instanceof HTMLSelectElement ||
+          activeEl?.isContentEditable)
+      ) {
+        return;
+      }
+
+      const resolveStopEl = (stop: 'qa-search' | 'qa-tree' | 'folder-tree' | 'file-list'): HTMLElement | null => {
+        if (stop === 'qa-search') {
+          return document.querySelector('[data-mhz-tab-stop="qa-search"]') as HTMLElement | null;
+        }
+        if (stop === 'qa-tree') {
+          return document.querySelector('[data-mhz-tab-stop="qa-tree"]') as HTMLElement | null;
+        }
+        if (stop === 'folder-tree') {
+          return (
+            (document.querySelector('.folder-tree-node.selected') as HTMLElement | null) ||
+            (document.querySelector('.folder-tree-node') as HTMLElement | null)
+          );
+        }
+        return document.querySelector('.mhz-explorer__files [tabindex="0"]') as HTMLElement | null;
+      };
+
+      const order: Array<'qa-search' | 'qa-tree' | 'folder-tree' | 'file-list'> = [
+        'qa-search',
+        'qa-tree',
+        'folder-tree',
+        'file-list',
+      ];
+      const available = order.filter((stop) => {
+        const el = resolveStopEl(stop);
+        return el !== null && el.offsetParent !== null;
+      });
+      if (available.length === 0) return;
+
+      let currentStop: 'qa-search' | 'qa-tree' | 'folder-tree' | 'file-list' | null = null;
+      if (isQaSearch) {
+        currentStop = 'qa-search';
+      } else if (activeEl?.closest('[data-mhz-tab-stop="qa-tree"]')) {
+        currentStop = 'qa-tree';
+      } else if (activeEl?.closest('.folder-tree-node')) {
+        currentStop = 'folder-tree';
+      } else if (activeEl?.closest('.mhz-explorer__files')) {
+        currentStop = 'file-list';
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const curIdx = currentStop ? available.indexOf(currentStop) : -1;
+      const nextIdx = e.shiftKey
+        ? curIdx <= 0
+          ? available.length - 1
+          : curIdx - 1
+        : curIdx === -1 || curIdx >= available.length - 1
+          ? 0
+          : curIdx + 1;
+
+      const nextStop = available[nextIdx];
+      const targetEl = resolveStopEl(nextStop);
+      if (targetEl) {
+        targetEl.focus();
+        if (nextStop === 'qa-search' && targetEl instanceof HTMLInputElement) {
+          targetEl.select();
+        }
+        if (nextStop === 'folder-tree') {
+          targetEl.scrollIntoView({ block: 'nearest' });
+          setActivePane('tree');
+        } else if (nextStop === 'file-list') {
+          setActivePane('list');
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleTabFocusRing, true);
+    return () => window.removeEventListener('keydown', handleTabFocusRing, true);
+  }, [currentView, contextMenu, msgDialogOpen, confirmState.open, webFolderEditOpen, renamingTreePath]);
+
   useEffect(() => {
     const handleGlobalKeyDown = async (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement || contextMenu) {
@@ -1331,10 +1434,23 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
               onToggleFilterQuickAccess={handleToggleFilterQuickAccess}
               onSelectPath={navigateAndRevealInTree}
               onUpdateQuickAccessPaths={handleUpdateQuickAccessPaths}
+              qaSearchQuery={qaSearchQuery}
+              onQaSearchQueryChange={setQaSearchQuery}
+              webFolders={webFolders}
+              webFoldersCollapsed={webFoldersCollapsed}
+              onSetWebFoldersCollapsed={(collapsed) => {
+                setWebFoldersCollapsed(collapsed);
+                try {
+                  localStorage.setItem('mhz_web_folders_collapsed', collapsed ? '1' : '0');
+                } catch {}
+              }}
+              onOpenWebFolder={handleSelectAndOpenWebFolder}
+              onFocusedExternalIdChange={setFocusedQaExternalId}
             />
 
             {/* 🌐 Web Folders Section */}
             <div
+              data-qa-nav-id="__section_webfolders__"
               className="quick-access-title"
               style={{
                 marginTop: '6px',
@@ -1344,6 +1460,15 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '4px',
+                borderRadius: '5px',
+                backgroundColor:
+                  focusedQaExternalId === '__section_webfolders__'
+                    ? 'rgba(2, 132, 199, 0.28)'
+                    : undefined,
+                border:
+                  focusedQaExternalId === '__section_webfolders__'
+                    ? '1px solid rgba(56, 189, 248, 0.75)'
+                    : '1px solid transparent',
               }}
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: '4px', overflow: 'hidden' }}>
@@ -1408,33 +1533,53 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
               </div>
             </div>
 
-            {!webFoldersCollapsed && (
-              webFolders.length === 0 ? (
-                <div
-                  onClick={() => {
-                    setEditingWebFolder(null);
-                    setDefaultPairLocalPath(selected || '');
-                    setWebFolderEditOpen(true);
-                  }}
-                  style={{
-                    padding: '6px 8px',
-                    fontSize: '0.78rem',
-                    color: 'var(--mhz-text-dim)',
-                    fontStyle: 'italic',
-                    cursor: 'pointer',
-                  }}
-                >
-                  + Click to add Box / Web Folder...
-                </div>
+            {(!webFoldersCollapsed || qaSearchQuery.trim().length > 0) && (() => {
+              const q = qaSearchQuery.trim().toLowerCase();
+              const isPathQuery = q.includes('\\') || q.includes('/');
+              const tokens = q.split(/\s+/).filter(Boolean).map((tok) => (isPathQuery ? tok.replace(/\//g, '\\') : tok));
+              const visibleWebFolders = q
+                ? webFolders.filter((wf) => {
+                    const parts = [wf.name];
+                    if (isPathQuery) {
+                      parts.push(wf.url);
+                      if (wf.linkedLocalPath) parts.push(wf.linkedLocalPath.replace(/\//g, '\\'));
+                    }
+                    const haystack = parts.join(' ').toLowerCase();
+                    return tokens.every((tok) => haystack.includes(tok));
+                  })
+                : webFolders;
+
+              return visibleWebFolders.length === 0 ? (
+                q ? null : (
+                  <div
+                    onClick={() => {
+                      setEditingWebFolder(null);
+                      setDefaultPairLocalPath(selected || '');
+                      setWebFolderEditOpen(true);
+                    }}
+                    style={{
+                      padding: '6px 8px',
+                      fontSize: '0.78rem',
+                      color: 'var(--mhz-text-dim)',
+                      fontStyle: 'italic',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    + Click to add Box / Web Folder...
+                  </div>
+                )
               ) : (
-                webFolders.map((wf) => {
+                visibleWebFolders.map((wf) => {
                   const safetyBadge =
                     wf.safetyLevel === 'strict' ? '🔴' : wf.safetyLevel === 'download_only' ? '🟢' : '🟡';
                   const wfState = webFolderStates[wf.id];
                   const isActiveWf = activeWebFolderId === wf.id;
+                  const wfNavId = `wf_${wf.id}`;
+                  const isFocusedWf = focusedQaExternalId === wfNavId;
                   return (
                     <div
                       key={wf.id}
+                      data-qa-nav-id={wfNavId}
                       onClick={() => handleSelectAndOpenWebFolder(wf)}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -1442,15 +1587,17 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                         setContextMenu(null);
                         setWebFolderMenu({ x: e.clientX, y: e.clientY, item: wf });
                       }}
-                      className={`qa-item ${isActiveWf ? 'selected' : ''}`}
+                      className={`qa-item ${isActiveWf || isFocusedWf ? 'selected' : ''}`}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: '4px',
+                        backgroundColor: isFocusedWf ? 'rgba(2, 132, 199, 0.36)' : undefined,
+                        border: isFocusedWf ? '1px solid rgba(56, 189, 248, 0.8)' : undefined,
                         borderLeft: wfState?.isOpen
                           ? '3px solid #22c55e'
-                          : isActiveWf
+                          : isActiveWf || isFocusedWf
                             ? '3px solid #38bdf8'
                             : '3px solid transparent',
                       }}
@@ -1502,14 +1649,15 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                     </div>
                   );
                 })
-              )
-            )}
+              );
+            })()}
           </div>
           <div
             onMouseDown={(e) => { e.preventDefault(); setIsResizingQuickAccess(true); }}
             style={{ height: '3px', cursor: 'row-resize', backgroundColor: 'var(--mhz-border)', flexShrink: 0 }}
           />
-          <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
+          <div className="mhz-folder-tree-frame">
+            <div className="mhz-folder-tree-section">
             {(() => {
               const activeWf =
                 webFolders.find((w) => w.id === activeWebFolderId) ||
@@ -1821,6 +1969,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
                   />
                 ))
             )}
+            </div>
           </div>
         </aside>
         <div
@@ -1868,6 +2017,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
             searchQuery={searchQuery}
             editableFolders={config.editableFolders}
             readonlyFolders={config.readonlyFolders}
+            allowedPaths={activeAllowedPaths}
             columnSettings={config.columnSettings}
             clipboard={clipboard}
             canPaste={canPasteVisible}
@@ -1879,6 +2029,13 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
             pdfExportPath={pdfExportPath}
             onSetDefault={handleSetDefault}
             onAddToQuickAccess={handleAddToQuickAccess}
+            onGoBack={() => {
+              if (canGoBack && onGoBack) {
+                onGoBack();
+              } else {
+                handleGoUp();
+              }
+            }}
           />
         </section>
         {contextMenu && (

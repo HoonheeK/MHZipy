@@ -2,8 +2,10 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { appConfigDir, join } from '@tauri-apps/api/path';
 import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import Toolbar from './components/Toolbar/Toolbar';
+import { openEmptyPdfViewer } from './PDFViewer/PDFViewer';
+import { openEmptyMarkdownEditor } from './MarkdownEditor/openMarkdownInWindow';
 import FileExplorer, { FileExplorerRef, SelectionStatus } from './FileExplorer/FileExplorer';
-import PreferenceDialog from './Menu/PreferenceDialog';
+import { openPreferencesWindow } from './Menu/openPreferencesWindow';
 import AboutDialog from './Menu/AboutDialog';
 import OpenSourceDialog from './Menu/OpenSourceDialog';
 import LicenseExpiredDialog from './components/LicenseExpiredDialog';
@@ -85,7 +87,6 @@ function App() {
   const [showZoomHud, setShowZoomHud] = useState<boolean>(false);
   const zoomHudTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [isPrefOpen, setIsPrefOpen] = useState(false);
   const [configLoaded, setConfigLoaded] = useState(false);
   const [currentView, setCurrentView] = useState<'folder' | 'search'>('folder');
   const { i18n } = useTranslation();
@@ -393,7 +394,7 @@ function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        setIsPrefOpen(prev => !prev);
+        openPreferencesWindow();
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsQuickLaunchOpen(prev => !prev);
@@ -512,7 +513,7 @@ function App() {
   useEffect(() => {
     const handleNavigationKeyDown = (e: KeyboardEvent) => {
       // Modal dialogs open check
-      if (isPrefOpen || isAboutOpen || isOpenSourceOpen || isLicenseOpen) return;
+      if (isAboutOpen || isOpenSourceOpen || isLicenseOpen) return;
 
       if (e.altKey && !e.ctrlKey && !e.shiftKey) {
         if (e.key === 'ArrowLeft') {
@@ -534,7 +535,7 @@ function App() {
 
     window.addEventListener('keydown', handleNavigationKeyDown);
     return () => window.removeEventListener('keydown', handleNavigationKeyDown);
-  }, [history, forwardHistory, currentPath, isPrefOpen, isAboutOpen, isOpenSourceOpen, isLicenseOpen]);
+  }, [history, forwardHistory, currentPath, isAboutOpen, isOpenSourceOpen, isLicenseOpen]);
 
   // Listen for file change/save events from other windows (e.g. MarkdownEditor) and window focus
   useEffect(() => {
@@ -566,6 +567,18 @@ function App() {
       unlistenNav = fn;
     });
 
+    let unlistenConfig: UnlistenFn | undefined;
+    listen<Partial<AppConfig>>('mhz-config-updated', (event) => {
+      const updates = event.payload;
+      if (!updates) return;
+      if (updates.language) {
+        i18n.changeLanguage(updates.language);
+      }
+      setConfig((prev) => ({ ...prev, ...updates }));
+    }).then((fn) => {
+      unlistenConfig = fn;
+    });
+
     let lastFocusRefresh = 0;
     const handleFocus = () => {
       const now = Date.now();
@@ -588,10 +601,11 @@ function App() {
     return () => {
       if (unlisten) unlisten();
       if (unlistenNav) unlistenNav();
+      if (unlistenConfig) unlistenConfig();
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [i18n]);
 
   // CLI 또는 URL 인자로 ZIP 파일이 지정된 경우 FileList 마운트 이후 ZIP 뷰어 다이얼로그 자동 오픈
   useEffect(() => {
@@ -614,7 +628,7 @@ function App() {
       <Toolbar
         onAbout={() => setIsAboutOpen(true)}
         onOpenSource={() => setIsOpenSourceOpen(true)}
-        onPreference={() => setIsPrefOpen(true)}
+        onPreference={() => openPreferencesWindow()}
         onLicense={() => setIsLicenseOpen(true)}
         onBack={handleBack}
         canGoBack={history.length > 0}
@@ -639,6 +653,8 @@ function App() {
         onNewFolder={() => fileExplorerRef.current?.newFolder()}
         onNewMdFile={() => fileExplorerRef.current?.newMdFile()}
         onOpenPowerShellManager={() => fileExplorerRef.current?.openPowerShellManager()}
+        onOpenPdfViewer={(forceNew) => openEmptyPdfViewer({ forceNewWindow: forceNew })}
+        onOpenMarkdownEditor={(forceNew) => openEmptyMarkdownEditor({ forceNewWindow: forceNew })}
         currentView={currentView}
         onToggleView={(view) => saveConfig({ view })}
       />
@@ -655,51 +671,12 @@ function App() {
         externalSelect={requestedSelect}
         pdfExportPath={config.pdfExportPath}
         onNavigate={handleFileExplorerNavigate}
+        onGoBack={handleBack}
+        canGoBack={history.length > 0}
         onSelectionStatusChange={handleSelectionStatusChange}
       />
 
-      {/* 3. Preferences Dialog */}
-      <PreferenceDialog
-        isOpen={isPrefOpen}
-        onClose={() => setIsPrefOpen(false)}
-        initialDefaultPath={config.defaultPath}
-        initialQuickAccessFolders={config.quickAccess}
-        initialEditableFolders={config.editableFolders}
-        initialReadonlyFolders={config.readonlyFolders}
-        initialColumnSettings={config.columnSettings}
-        initialLanguage={config.language}
-        initialUsePdfWorker={config.usePdfWorker}
-        initialUseImageViewer={config.useImageViewer}
-        initialUseVideoPlayer={config.useVideoPlayer}
-        initialLicenseEmail={config.licenseEmail}
-        initialLicenseCode={config.licenseCode}
-        initialDisableUpdateCheck={config.disableUpdateCheck}
-        initialPdfExportPath={config.pdfExportPath}
-        onSave={(newDefault: string, newQuick?: string[], newEditable?: string[], newReadonly?: string[], newColumnSettings?: { key: string; visible: boolean }[], newLanguage?: string, newUsePdfWorker?: boolean, newLicenseEmail?: string, newLicenseCode?: string, newDisableUpdateCheck?: boolean, newPdfExportPath?: string, newUseImageViewer?: boolean, newUseVideoPlayer?: boolean) => {
-          saveConfig({
-            defaultPath: newDefault,
-            quickAccess: newQuick ?? config.quickAccess,
-            editableFolders: newEditable ?? config.editableFolders,
-            readonlyFolders: newReadonly ?? config.readonlyFolders,
-            columnSettings: newColumnSettings,
-            language: newLanguage,
-            usePdfWorker: newUsePdfWorker,
-            useImageViewer: newUseImageViewer,
-            useVideoPlayer: newUseVideoPlayer,
-            licenseEmail: newLicenseEmail,
-            licenseCode: newLicenseCode,
-            disableUpdateCheck: newDisableUpdateCheck,
-            pdfExportPath: newPdfExportPath,
-          });
-        }}
-        licenseInfo={licenseInfo}
-        onActivateLicense={async (email, code) => {
-          const newInfo: LicenseInfo = await invoke('activate_license', { email, code });
-          setLicenseInfo(newInfo);
-        }}
-      />
-
-      {/* 4. Dedicated License Dialog */}
+      {/* 3. Dedicated License Dialog */}
       <LicenseDialog
         isOpen={isLicenseOpen}
         onClose={() => setIsLicenseOpen(false)}

@@ -4,7 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { cleanDisplayPath, normalizeWinPath } from './FolderTree';
+import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
 import { MarhHubProjectSpace, listMarhHubProjectSpaces } from './MarhHubBridge';
+import { WebFolderItem } from '../WebFolder/WebFolderModals';
 import '../common/MessageDialog.css';
 
 export interface QAGroupFolder {
@@ -38,6 +40,13 @@ interface QuickAccessTreeProps {
   onToggleFilterQuickAccess: (checked: boolean) => void;
   onSelectPath: (path: string) => void;
   onUpdateQuickAccessPaths: (paths: string[]) => void;
+  qaSearchQuery?: string;
+  onQaSearchQueryChange?: (q: string) => void;
+  webFolders?: WebFolderItem[];
+  webFoldersCollapsed?: boolean;
+  onSetWebFoldersCollapsed?: (collapsed: boolean) => void;
+  onOpenWebFolder?: (wf: WebFolderItem) => void;
+  onFocusedExternalIdChange?: (id: string | null) => void;
 }
 
 const STORAGE_KEY = 'mhz_qa_tree_v1';
@@ -50,6 +59,13 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
   onToggleFilterQuickAccess,
   onSelectPath,
   onUpdateQuickAccessPaths,
+  qaSearchQuery: controlledSearchQuery,
+  onQaSearchQueryChange,
+  webFolders = [],
+  webFoldersCollapsed = false,
+  onSetWebFoldersCollapsed,
+  onOpenWebFolder,
+  onFocusedExternalIdChange,
 }) => {
   const { t } = useTranslation();
 
@@ -131,6 +147,18 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
   // Inline Rename state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
   const [renamingText, setRenamingText] = useState<string>('');
+
+  // Quick Access Search state (controlled by FileExplorer if provided)
+  const [localQaSearchQuery, setLocalQaSearchQuery] = useState<string>('');
+  const qaSearchQuery = controlledSearchQuery !== undefined ? controlledSearchQuery : localQaSearchQuery;
+  const setQaSearchQuery = useCallback(
+    (q: string) => {
+      if (onQaSearchQueryChange) onQaSearchQueryChange(q);
+      else setLocalQaSearchQuery(q);
+    },
+    [onQaSearchQueryChange]
+  );
+  const qaSearchInputRef = useRef<HTMLInputElement>(null);
 
   // Context Menu state
   const [qaMenu, setQaMenu] = useState<{
@@ -234,17 +262,102 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     });
   };
 
-  // Build Flattened Visible Tree Nodes
+  // Build Flattened Visible Tree Nodes (supports search filtering across alias, folder name, path, and group name)
   const visibleNodes = useMemo<VisibleQANode[]>(() => {
     const result: VisibleQANode[] = [];
     const validGroupIds = new Set(groups.map((g) => g.id));
+    const q = qaSearchQuery.trim().toLowerCase();
 
-    const traverse = (parentId: string | null, depth: number) => {
+    if (!q) {
+      const traverse = (parentId: string | null, depth: number) => {
+        const childGroups = groups
+          .filter((g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === parentId)
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        for (const grp of childGroups) {
+          result.push({
+            id: grp.id,
+            kind: 'group',
+            name: grp.name,
+            parentId,
+            depth,
+            group: grp,
+          });
+          if (expandedGroupIds.has(grp.id)) {
+            traverse(grp.id, depth + 1);
+          }
+        }
+
+        const childItems = items.filter(
+          (it) => (it.parentId && validGroupIds.has(it.parentId) ? it.parentId : null) === parentId
+        );
+        for (const it of childItems) {
+          const defaultName = it.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || it.path;
+          result.push({
+            id: it.id,
+            kind: 'item',
+            name: it.alias || defaultName,
+            path: it.path,
+            parentId,
+            depth,
+            item: it,
+          });
+        }
+      };
+
+      traverse(null, 0);
+      return result;
+    }
+
+    // Filtered mode: include matching items/groups + their ancestor groups (auto-expanded)
+    const isPathQuery = q.includes('\\') || q.includes('/');
+    const queryTokens = q.split(/\s+/).filter(Boolean);
+    const matchesText = (texts: Array<string | undefined | null>, fullPath?: string) => {
+      const candidates = texts.filter(Boolean).map((s) => s!.toLowerCase());
+      if (isPathQuery && fullPath) {
+        candidates.push(fullPath.toLowerCase().replace(/\//g, '\\'));
+      }
+      const haystack = candidates.join(' ');
+      const normalizedTokens = isPathQuery ? queryTokens.map((tok) => tok.replace(/\//g, '\\')) : queryTokens;
+      return normalizedTokens.every((tok) => haystack.includes(tok));
+    };
+
+    const itemMatches = (it: QAItemNode) => {
+      const defaultName = it.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || it.path;
+      return matchesText([it.alias, defaultName], it.path);
+    };
+
+    const groupHasMatchCache = new Map<string, boolean>();
+    const groupMatchesOrHasMatch = (groupId: string): boolean => {
+      if (groupHasMatchCache.has(groupId)) return groupHasMatchCache.get(groupId)!;
+      const grp = groups.find((g) => g.id === groupId);
+      if (!grp) return false;
+      if (matchesText([grp.name])) {
+        groupHasMatchCache.set(groupId, true);
+        return true;
+      }
+      const hasDirectItem = items.some(
+        (it) => (it.parentId && validGroupIds.has(it.parentId) ? it.parentId : null) === groupId && itemMatches(it)
+      );
+      if (hasDirectItem) {
+        groupHasMatchCache.set(groupId, true);
+        return true;
+      }
+      const hasChildGroup = groups.some(
+        (g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === groupId && groupMatchesOrHasMatch(g.id)
+      );
+      groupHasMatchCache.set(groupId, hasChildGroup);
+      return hasChildGroup;
+    };
+
+    const traverseFiltered = (parentId: string | null, depth: number, ancestorMatched: boolean) => {
       const childGroups = groups
         .filter((g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === parentId)
         .sort((a, b) => a.name.localeCompare(b.name));
 
       for (const grp of childGroups) {
+        const selfMatches = matchesText([grp.name]);
+        if (!ancestorMatched && !groupMatchesOrHasMatch(grp.id)) continue;
         result.push({
           id: grp.id,
           kind: 'group',
@@ -253,15 +366,14 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
           depth,
           group: grp,
         });
-        if (expandedGroupIds.has(grp.id)) {
-          traverse(grp.id, depth + 1);
-        }
+        traverseFiltered(grp.id, depth + 1, ancestorMatched || selfMatches);
       }
 
       const childItems = items.filter(
         (it) => (it.parentId && validGroupIds.has(it.parentId) ? it.parentId : null) === parentId
       );
       for (const it of childItems) {
+        if (!ancestorMatched && !itemMatches(it)) continue;
         const defaultName = it.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || it.path;
         result.push({
           id: it.id,
@@ -275,9 +387,84 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
       }
     };
 
-    traverse(null, 0);
+    traverseFiltered(null, 0, false);
     return result;
-  }, [groups, items, expandedGroupIds]);
+  }, [groups, items, expandedGroupIds, qaSearchQuery]);
+
+  // Filtered MarhHub Projects (respects Quick Access search query)
+  const filteredMarhHubProjects = useMemo(() => {
+    const q = qaSearchQuery.trim().toLowerCase();
+    if (!q) return marhhubProjects;
+    const isPathQuery = q.includes('\\') || q.includes('/');
+    const tokens = q.split(/\s+/).filter(Boolean).map((tok) => (isPathQuery ? tok.replace(/\//g, '\\') : tok));
+    return marhhubProjects.filter((proj) => {
+      const folderName = proj.mhzipyRootFolder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+      const parts = [proj.name, proj.code || '', folderName];
+      if (isPathQuery) parts.push(proj.mhzipyRootFolder.replace(/\//g, '\\'));
+      const haystack = parts.join(' ').toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [marhhubProjects, qaSearchQuery]);
+
+  // Filtered Web Folders (respects Quick Access search query)
+  const filteredWebFolders = useMemo(() => {
+    const q = qaSearchQuery.trim().toLowerCase();
+    if (!q) return webFolders;
+    const isPathQuery = q.includes('\\') || q.includes('/');
+    const tokens = q.split(/\s+/).filter(Boolean).map((tok) => (isPathQuery ? tok.replace(/\//g, '\\') : tok));
+    return webFolders.filter((wf) => {
+      const parts = [wf.name];
+      if (isPathQuery) {
+        parts.push(wf.url);
+        if (wf.linkedLocalPath) parts.push(wf.linkedLocalPath.replace(/\//g, '\\'));
+      }
+      const haystack = parts.join(' ').toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [webFolders, qaSearchQuery]);
+
+  // Unified navigable node list: Quick Access -> MarhHub Projects -> Web Folders
+  type UnifiedNavNode =
+    | { id: string; kind: 'qa'; qaNode: VisibleQANode }
+    | { id: '__section_marhhub__'; kind: 'marhhub-header' }
+    | { id: string; kind: 'marhhub-item'; project: MarhHubProjectSpace }
+    | { id: '__section_webfolders__'; kind: 'webfolder-header' }
+    | { id: string; kind: 'webfolder-item'; webFolder: WebFolderItem };
+
+  const unifiedNavNodes = useMemo<UnifiedNavNode[]>(() => {
+    const list: UnifiedNavNode[] = [];
+    for (const n of visibleNodes) {
+      list.push({ id: n.id, kind: 'qa', qaNode: n });
+    }
+    const isSearching = qaSearchQuery.trim().length > 0;
+    if (filteredMarhHubProjects.length > 0) {
+      list.push({ id: '__section_marhhub__', kind: 'marhhub-header' });
+      if (isSearching || !marhhubCollapsed) {
+        for (const proj of filteredMarhHubProjects) {
+          list.push({ id: `mh_${proj.id}`, kind: 'marhhub-item', project: proj });
+        }
+      }
+    }
+    if (filteredWebFolders.length > 0) {
+      list.push({ id: '__section_webfolders__', kind: 'webfolder-header' });
+      if (isSearching || !webFoldersCollapsed) {
+        for (const wf of filteredWebFolders) {
+          list.push({ id: `wf_${wf.id}`, kind: 'webfolder-item', webFolder: wf });
+        }
+      }
+    }
+    return list;
+  }, [visibleNodes, filteredMarhHubProjects, marhhubCollapsed, filteredWebFolders, webFoldersCollapsed, qaSearchQuery]);
+
+  // Notify FileExplorer when focus moves onto/off Web Folders external nodes
+  useEffect(() => {
+    if (!onFocusedExternalIdChange) return;
+    if (focusedNodeId && (focusedNodeId === '__section_webfolders__' || focusedNodeId.startsWith('wf_'))) {
+      onFocusedExternalIdChange(focusedNodeId);
+    } else {
+      onFocusedExternalIdChange(null);
+    }
+  }, [focusedNodeId, onFocusedExternalIdChange]);
 
   // Marquee Selection Mouse Move / Up (rAF throttled, listeners bound once per drag)
   const isMarqueeActive = marquee !== null;
@@ -474,21 +661,28 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
   const handleFinishRename = () => {
     if (!renamingNodeId) return;
     const clean = renamingText.trim();
-    if (!clean) {
-      setRenamingNodeId(null);
-      return;
-    }
 
     if (groups.some((g) => g.id === renamingNodeId)) {
-      const nextGroups = groups.map((g) => (g.id === renamingNodeId ? { ...g, name: clean } : g));
-      setGroups(nextGroups);
-      persistTreeMeta(nextGroups, items, expandedGroupIds);
+      if (clean) {
+        const nextGroups = groups.map((g) => (g.id === renamingNodeId ? { ...g, name: clean } : g));
+        setGroups(nextGroups);
+        persistTreeMeta(nextGroups, items, expandedGroupIds);
+      }
     } else {
-      const nextItems = items.map((it) => (it.id === renamingNodeId ? { ...it, alias: clean } : it));
+      // 빈 문자열로 저장하면 사용자 지정 별칭(alias)을 해제하고 원래 폴더명으로 복원
+      const nextItems = items.map((it) =>
+        it.id === renamingNodeId ? { ...it, alias: clean || undefined } : it
+      );
       setItems(nextItems);
       persistTreeMeta(groups, nextItems, expandedGroupIds);
     }
     setRenamingNodeId(null);
+  };
+
+  const handleResetItemAlias = (itemId: string) => {
+    const nextItems = items.map((it) => (it.id === itemId ? { ...it, alias: undefined } : it));
+    setItems(nextItems);
+    persistTreeMeta(groups, nextItems, expandedGroupIds);
   };
 
   const openQuickAccessItem = useCallback(async (item: QAItemNode) => {
@@ -668,7 +862,34 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (renamingNodeId) return;
+    if (e.key === 'Tab') return; // Allow FileExplorer Tab focus ring to handle Tab
     e.stopPropagation();
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) {
+      e.preventDefault();
+      window.dispatchEvent(new Event('mhz-close-context-menu'));
+      const focused = focusedNodeId ? visibleNodes.find((v) => v.id === focusedNodeId) : null;
+      if (focused) {
+        const el = nodeElementsRef.current.get(focused.id);
+        const rect = el?.getBoundingClientRect() || containerRef.current?.getBoundingClientRect();
+        setQaMenu({
+          x: rect ? Math.round(rect.left + 40) : 120,
+          y: rect ? Math.round(rect.bottom + 2) : 120,
+          targetKind: focused.kind,
+          targetId: focused.id,
+        });
+      } else {
+        const rect = containerRef.current?.getBoundingClientRect();
+        setQaMenu({
+          x: rect ? Math.round(rect.left + 24) : 120,
+          y: rect ? Math.round(rect.top + 24) : 120,
+          targetKind: 'root',
+          targetId: null,
+        });
+      }
+      highlightFirstContextMenuItem();
+      return;
+    }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       e.preventDefault();
@@ -712,49 +933,165 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
 
     if (e.key === 'Enter' && focusedNodeId) {
       e.preventDefault();
-      const focused = visibleNodes.find((v) => v.id === focusedNodeId);
-      if (focused?.kind === 'item' && focused.item) {
-        openQuickAccessItem(focused.item);
+      const nav = unifiedNavNodes.find((v) => v.id === focusedNodeId);
+      if (!nav) return;
+      if (nav.kind === 'qa') {
+        if (nav.qaNode.kind === 'item' && nav.qaNode.item) {
+          openQuickAccessItem(nav.qaNode.item);
+        } else if (nav.qaNode.kind === 'group') {
+          const nextExpanded = new Set(expandedGroupIds);
+          if (nextExpanded.has(nav.qaNode.id)) nextExpanded.delete(nav.qaNode.id);
+          else nextExpanded.add(nav.qaNode.id);
+          setExpandedGroupIds(nextExpanded);
+          persistTreeMeta(groups, items, nextExpanded);
+        }
+      } else if (nav.kind === 'marhhub-header') {
+        setMarhhubCollapsed((v) => !v);
+      } else if (nav.kind === 'marhhub-item') {
+        onSelectPath(nav.project.mhzipyRootFolder);
+      } else if (nav.kind === 'webfolder-header') {
+        onSetWebFoldersCollapsed?.(!webFoldersCollapsed);
+      } else if (nav.kind === 'webfolder-item') {
+        onOpenWebFolder?.(nav.webFolder);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowRight' && focusedNodeId) {
+      e.preventDefault();
+      const curIdx = unifiedNavNodes.findIndex((v) => v.id === focusedNodeId);
+      const nav = unifiedNavNodes[curIdx];
+      if (!nav) return;
+      if (nav.kind === 'qa' && nav.qaNode.kind === 'group') {
+        if (!expandedGroupIds.has(nav.qaNode.id)) {
+          const nextExpanded = new Set(expandedGroupIds);
+          nextExpanded.add(nav.qaNode.id);
+          setExpandedGroupIds(nextExpanded);
+          persistTreeMeta(groups, items, nextExpanded);
+        } else if (curIdx + 1 < unifiedNavNodes.length) {
+          const next = unifiedNavNodes[curIdx + 1];
+          if (next.kind === 'qa' && next.qaNode.parentId === nav.qaNode.id) {
+            setFocusedNodeId(next.id);
+            if (next.qaNode.kind === 'group') {
+              setActiveGroupId(next.qaNode.id);
+              setSelectedItemIds(new Set());
+            } else {
+              setActiveGroupId(next.qaNode.parentId);
+              setSelectedItemIds(new Set([next.qaNode.id]));
+              setAnchorItemId(next.qaNode.id);
+            }
+            nodeElementsRef.current.get(next.id)?.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      } else if (nav.kind === 'marhhub-header') {
+        if (marhhubCollapsed) {
+          setMarhhubCollapsed(false);
+        } else if (curIdx + 1 < unifiedNavNodes.length && unifiedNavNodes[curIdx + 1].kind === 'marhhub-item') {
+          const next = unifiedNavNodes[curIdx + 1];
+          setFocusedNodeId(next.id);
+          nodeElementsRef.current.get(next.id)?.scrollIntoView({ block: 'nearest' });
+        }
+      } else if (nav.kind === 'webfolder-header') {
+        if (webFoldersCollapsed) {
+          onSetWebFoldersCollapsed?.(false);
+        } else if (curIdx + 1 < unifiedNavNodes.length && unifiedNavNodes[curIdx + 1].kind === 'webfolder-item') {
+          const next = unifiedNavNodes[curIdx + 1];
+          setFocusedNodeId(next.id);
+          document.querySelector(`[data-qa-nav-id="${next.id}"]`)?.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowLeft' && focusedNodeId) {
+      e.preventDefault();
+      const nav = unifiedNavNodes.find((v) => v.id === focusedNodeId);
+      if (!nav) return;
+      if (nav.kind === 'qa') {
+        if (nav.qaNode.kind === 'group' && expandedGroupIds.has(nav.qaNode.id)) {
+          const nextExpanded = new Set(expandedGroupIds);
+          nextExpanded.delete(nav.qaNode.id);
+          setExpandedGroupIds(nextExpanded);
+          persistTreeMeta(groups, items, nextExpanded);
+          return;
+        }
+        if (nav.qaNode.parentId) {
+          const parentNode = visibleNodes.find((v) => v.id === nav.qaNode.parentId);
+          if (parentNode) {
+            setFocusedNodeId(parentNode.id);
+            setActiveGroupId(parentNode.id);
+            setSelectedItemIds(new Set());
+            nodeElementsRef.current.get(parentNode.id)?.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      } else if (nav.kind === 'marhhub-header' && !marhhubCollapsed) {
+        setMarhhubCollapsed(true);
+      } else if (nav.kind === 'marhhub-item') {
+        setFocusedNodeId('__section_marhhub__');
+        nodeElementsRef.current.get('__section_marhhub__')?.scrollIntoView({ block: 'nearest' });
+      } else if (nav.kind === 'webfolder-header' && !webFoldersCollapsed) {
+        onSetWebFoldersCollapsed?.(true);
+      } else if (nav.kind === 'webfolder-item') {
+        setFocusedNodeId('__section_webfolders__');
+        document.querySelector('[data-qa-nav-id="__section_webfolders__"]')?.scrollIntoView({ block: 'nearest' });
       }
       return;
     }
 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const itemNodes = visibleNodes.filter((v) => v.kind === 'item');
-      if (itemNodes.length === 0) return;
+      if (unifiedNavNodes.length === 0) return;
 
-      const curIdx = itemNodes.findIndex((v) => v.id === focusedNodeId);
-      const nextIdx =
-        e.key === 'ArrowDown'
-          ? Math.min(itemNodes.length - 1, curIdx + 1)
-          : Math.max(0, curIdx - 1);
+      const curIdx = unifiedNavNodes.findIndex((v) => v.id === focusedNodeId);
+      let nextIdx: number;
+      if (curIdx === -1) {
+        nextIdx = e.key === 'ArrowDown' ? 0 : unifiedNavNodes.length - 1;
+      } else {
+        nextIdx =
+          e.key === 'ArrowDown'
+            ? Math.min(unifiedNavNodes.length - 1, curIdx + 1)
+            : Math.max(0, curIdx - 1);
+      }
 
-      const nextNode = itemNodes[nextIdx];
-      if (!nextNode || !nextNode.item) return;
+      const nextNav = unifiedNavNodes[nextIdx];
+      if (!nextNav) return;
 
-      setFocusedNodeId(nextNode.id);
-      openQuickAccessItem(nextNode.item);
+      setFocusedNodeId(nextNav.id);
 
-      const el = nodeElementsRef.current.get(nextNode.id);
+      const el =
+        nodeElementsRef.current.get(nextNav.id) ||
+        (document.querySelector(`[data-qa-nav-id="${nextNav.id}"]`) as HTMLElement | null);
       el?.scrollIntoView({ block: 'nearest' });
 
-      if (e.shiftKey) {
-        const effAnchor = anchorItemId || itemNodes[Math.max(0, curIdx)]?.id || nextNode.id;
-        if (!anchorItemId) setAnchorItemId(effAnchor);
-        const aIdx = itemNodes.findIndex((v) => v.id === effAnchor);
-        if (aIdx !== -1) {
-          const start = Math.min(aIdx, nextIdx);
-          const end = Math.max(aIdx, nextIdx);
-          const range = new Set<string>();
-          for (let i = start; i <= end; i++) {
-            range.add(itemNodes[i].id);
+      if (nextNav.kind === 'qa') {
+        const nextNode = nextNav.qaNode;
+        if (nextNode.kind === 'group') {
+          setActiveGroupId(nextNode.id);
+          if (!e.shiftKey) setSelectedItemIds(new Set());
+        } else {
+          setActiveGroupId(nextNode.parentId);
+          if (e.shiftKey) {
+            const itemNodes = visibleNodes.filter((v) => v.kind === 'item');
+            const itemNextIdx = itemNodes.findIndex((v) => v.id === nextNode.id);
+            const effAnchor = anchorItemId || nextNode.id;
+            if (!anchorItemId) setAnchorItemId(effAnchor);
+            const aIdx = itemNodes.findIndex((v) => v.id === effAnchor);
+            if (aIdx !== -1 && itemNextIdx !== -1) {
+              const start = Math.min(aIdx, itemNextIdx);
+              const end = Math.max(aIdx, itemNextIdx);
+              const range = new Set<string>();
+              for (let i = start; i <= end; i++) {
+                range.add(itemNodes[i].id);
+              }
+              setSelectedItemIds(range);
+            }
+          } else {
+            setSelectedItemIds(new Set([nextNode.id]));
+            setAnchorItemId(nextNode.id);
           }
-          setSelectedItemIds(range);
         }
       } else {
-        setSelectedItemIds(new Set([nextNode.id]));
-        setAnchorItemId(nextNode.id);
+        setSelectedItemIds(new Set());
       }
     }
   };
@@ -864,11 +1201,140 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
         </div>
       </div>
 
+      {/* Quick Access Search Input */}
+      {!isSectionCollapsed && (
+        <div
+          style={{
+            padding: '2px 6px 5px 6px',
+            display: 'flex',
+            alignItems: 'center',
+            position: 'relative',
+          }}
+        >
+          <input
+            ref={qaSearchInputRef}
+            data-mhz-tab-stop="qa-search"
+            type="text"
+            value={qaSearchQuery}
+            onChange={(e) => setQaSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Tab') return; // Handled by FileExplorer Tab focus ring
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                if (qaSearchQuery) {
+                  setQaSearchQuery('');
+                }
+                return;
+              }
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (unifiedNavNodes.length > 0) {
+                  const first = unifiedNavNodes[0];
+                  setFocusedNodeId(first.id);
+                  if (first.kind === 'qa') {
+                    if (first.qaNode.kind === 'group') {
+                      setActiveGroupId(first.qaNode.id);
+                      setSelectedItemIds(new Set());
+                    } else {
+                      setActiveGroupId(first.qaNode.parentId);
+                      setSelectedItemIds(new Set([first.qaNode.id]));
+                      setAnchorItemId(first.qaNode.id);
+                    }
+                  }
+                  nodeElementsRef.current.get(first.id)?.scrollIntoView({ block: 'nearest' });
+                }
+                containerRef.current?.focus();
+                return;
+              }
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const firstActionable = unifiedNavNodes.find(
+                  (n) =>
+                    (n.kind === 'qa' && n.qaNode.kind === 'item') ||
+                    n.kind === 'marhhub-item' ||
+                    n.kind === 'webfolder-item'
+                );
+                if (firstActionable) {
+                  setFocusedNodeId(firstActionable.id);
+                  if (firstActionable.kind === 'qa' && firstActionable.qaNode.item) {
+                    setSelectedItemIds(new Set([firstActionable.id]));
+                    openQuickAccessItem(firstActionable.qaNode.item);
+                  } else if (firstActionable.kind === 'marhhub-item') {
+                    onSelectPath(firstActionable.project.mhzipyRootFolder);
+                  } else if (firstActionable.kind === 'webfolder-item') {
+                    onOpenWebFolder?.(firstActionable.webFolder);
+                  }
+                  containerRef.current?.focus();
+                } else if (unifiedNavNodes.length > 0) {
+                  setFocusedNodeId(unifiedNavNodes[0].id);
+                  containerRef.current?.focus();
+                }
+              }
+            }}
+            placeholder={t('explorer.searchQuickAccess', { defaultValue: 'Search Quick Access...' })}
+            style={{
+              width: '100%',
+              padding: '3px 22px 3px 8px',
+              fontSize: '0.76rem',
+              backgroundColor: 'rgba(15, 23, 42, 0.72)',
+              color: '#e2e8f0',
+              border: '1px solid rgba(148, 163, 184, 0.22)',
+              borderRadius: '5px',
+              outline: 'none',
+              boxSizing: 'border-box',
+            }}
+          />
+          {qaSearchQuery && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => {
+                setQaSearchQuery('');
+                qaSearchInputRef.current?.focus();
+              }}
+              title="Clear search"
+              style={{
+                position: 'absolute',
+                right: '10px',
+                border: 'none',
+                background: 'transparent',
+                color: '#94a3b8',
+                fontSize: '11px',
+                cursor: 'pointer',
+                padding: '0 2px',
+              }}
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Collapsible Quick Access Tree Body */}
       {!isSectionCollapsed && (
         <div
           ref={containerRef}
+          data-mhz-tab-stop="qa-tree"
           tabIndex={0}
+          onFocus={() => {
+            if (visibleNodes.length === 0) return;
+            const hasFocused = focusedNodeId && visibleNodes.some((n) => n.id === focusedNodeId);
+            if (!hasFocused) {
+              const matchingCurrent = visibleNodes.find(
+                (n) => n.kind === 'item' && n.path && normalizeWinPath(n.path) === normalizeWinPath(selectedPath)
+              );
+              const target = matchingCurrent || visibleNodes[0];
+              setFocusedNodeId(target.id);
+              if (target.kind === 'group') {
+                setActiveGroupId(target.id);
+              } else {
+                setActiveGroupId(target.parentId);
+                setSelectedItemIds(new Set([target.id]));
+                setAnchorItemId(target.id);
+              }
+              nodeElementsRef.current.get(target.id)?.scrollIntoView({ block: 'nearest' });
+            }
+          }}
           onKeyDown={handleKeyDown}
           onMouseDown={(e) => {
             if (e.button !== 0) return;
@@ -922,10 +1388,11 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
           ) : (
             visibleNodes.map((node) => {
               const isGroup = node.kind === 'group';
-              const isExpanded = isGroup && expandedGroupIds.has(node.id);
+              const isExpanded = isGroup && (qaSearchQuery.trim().length > 0 || expandedGroupIds.has(node.id));
               const isMultiSelected = !isGroup && selectedItemIds.has(node.id);
               const isCurrentPath = !isGroup && node.path === selectedPath;
               const isActiveGrp = isGroup && activeGroupId === node.id;
+              const isFocusedNode = focusedNodeId === node.id;
               const isCut =
                 !isGroup && qaClipboard?.op === 'cut' && qaClipboard.itemIds.includes(node.id);
               const isDragOver = isGroup && dragOverGroupId === node.id;
@@ -981,24 +1448,34 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                       });
                     }
                   }}
-                  className={`qa-item ${isCurrentPath || isMultiSelected ? 'selected' : ''}`}
+                  className={`qa-item ${isCurrentPath || isMultiSelected || isFocusedNode ? 'selected' : ''}`}
                   style={{
                     paddingLeft: `${node.depth * 14 + 6}px`,
                     opacity: isCut ? 0.45 : 1,
                     backgroundColor: isDragOver
                       ? 'rgba(56, 189, 248, 0.25)'
-                      : isMultiSelected
-                        ? 'rgba(2, 132, 199, 0.32)'
-                        : isActiveGrp
-                          ? 'rgba(30, 41, 59, 0.7)'
-                          : undefined,
+                      : isFocusedNode
+                        ? 'rgba(2, 132, 199, 0.36)'
+                        : isMultiSelected
+                          ? 'rgba(2, 132, 199, 0.28)'
+                          : isActiveGrp
+                            ? 'rgba(30, 41, 59, 0.7)'
+                            : undefined,
                     border: isDragOver
                       ? '1px dashed #38bdf8'
-                      : isMultiSelected
-                        ? '1px solid rgba(56, 189, 248, 0.55)'
-                        : '1px solid transparent',
+                      : isFocusedNode
+                        ? '1px solid rgba(56, 189, 248, 0.75)'
+                        : isMultiSelected
+                          ? '1px solid rgba(56, 189, 248, 0.45)'
+                          : '1px solid transparent',
                   }}
-                  title={isGroup ? `Category Group: ${node.name}` : node.path}
+                  title={
+                    isGroup
+                      ? `Category Group: ${node.name}`
+                      : node.item?.alias
+                        ? `${node.item.alias}\n${node.path}`
+                        : node.path
+                  }
                 >
                   <span style={{ flexShrink: 0 }}>
                     {isGroup ? (isExpanded ? '📂' : '📁') : '📌'}
@@ -1067,54 +1544,113 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
         </div>
       )}
 
-      {/* Synced MarhHub Project Spaces */}
-      {marhhubProjects.length > 0 && (
+      {/* Synced MarhHub Project Spaces (Right-aligned Refresh + Collapse matching Web Folders) */}
+      {filteredMarhHubProjects.length > 0 && (
         <div style={{ marginTop: '6px', borderTop: '1px solid rgba(148, 163, 184, 0.14)', paddingTop: '5px' }}>
           <div
+            ref={(el) => {
+              if (el) nodeElementsRef.current.set('__section_marhhub__', el);
+              else nodeElementsRef.current.delete('__section_marhhub__');
+            }}
+            className="quick-access-title"
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              padding: '2px 8px',
-              fontSize: '0.73rem',
-              fontWeight: 600,
-              color: '#7dd3fc',
-              cursor: 'pointer',
-              userSelect: 'none',
+              gap: '4px',
+              borderRadius: '5px',
+              backgroundColor:
+                focusedNodeId === '__section_marhhub__' ? 'rgba(2, 132, 199, 0.28)' : undefined,
+              border:
+                focusedNodeId === '__section_marhhub__'
+                  ? '1px solid rgba(56, 189, 248, 0.75)'
+                  : '1px solid transparent',
             }}
-            onClick={() => setMarhhubCollapsed((v) => !v)}
           >
-            <span>{marhhubCollapsed ? '▸' : '▾'} MarhHub Projects ({marhhubProjects.length})</span>
-            <button
-              type="button"
-              title="Refresh MarhHub Projects"
-              onClick={(e) => {
-                e.stopPropagation();
-                loadMarhHubProjects();
+            <span
+              onClick={() => {
+                setFocusedNodeId('__section_marhhub__');
+                setMarhhubCollapsed((v) => !v);
               }}
               style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#94a3b8',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                overflow: 'hidden',
                 cursor: 'pointer',
-                fontSize: '0.74rem',
-                padding: '0 3px',
+                color: '#7dd3fc',
               }}
             >
-              ↻
-            </button>
+              <span>🗂️</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                MarhHub Projects ({filteredMarhHubProjects.length})
+              </span>
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+              <button
+                type="button"
+                tabIndex={-1}
+                title="Refresh MarhHub Projects"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  loadMarhHubProjects();
+                }}
+                style={{
+                  background: 'rgba(56, 189, 248, 0.14)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  color: '#38bdf8',
+                  borderRadius: '4px',
+                  padding: '1px 5px',
+                  fontSize: '0.72rem',
+                  cursor: 'pointer',
+                  lineHeight: 1.2,
+                }}
+              >
+                ↻
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                title={marhhubCollapsed ? 'Expand MarhHub Projects' : 'Collapse MarhHub Projects'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMarhhubCollapsed((v) => !v);
+                }}
+                style={{
+                  background: 'rgba(148, 163, 184, 0.12)',
+                  border: '1px solid rgba(148, 163, 184, 0.25)',
+                  color: '#cbd5e1',
+                  borderRadius: '4px',
+                  padding: '1px 5px',
+                  fontSize: '0.7rem',
+                  cursor: 'pointer',
+                  lineHeight: 1.2,
+                }}
+              >
+                {marhhubCollapsed && qaSearchQuery.trim().length === 0 ? '▶' : '▼'}
+              </button>
+            </div>
           </div>
-          {!marhhubCollapsed && (
+          {(!marhhubCollapsed || qaSearchQuery.trim().length > 0) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1px', padding: '2px 4px' }}>
-              {marhhubProjects.map((proj) => {
+              {filteredMarhHubProjects.map((proj) => {
+                const mhNodeId = `mh_${proj.id}`;
                 const isSelected =
                   selectedPath &&
                   normalizeWinPath(selectedPath) === normalizeWinPath(proj.mhzipyRootFolder);
+                const isFocusedMh = focusedNodeId === mhNodeId;
                 return (
                   <div
                     key={proj.id}
-                    className={`mhz-qa-node ${isSelected ? 'selected' : ''}`}
-                    onClick={() => onSelectPath(proj.mhzipyRootFolder)}
+                    ref={(el) => {
+                      if (el) nodeElementsRef.current.set(mhNodeId, el);
+                      else nodeElementsRef.current.delete(mhNodeId);
+                    }}
+                    className={`mhz-qa-node ${isSelected || isFocusedMh ? 'selected' : ''}`}
+                    onClick={() => {
+                      setFocusedNodeId(mhNodeId);
+                      onSelectPath(proj.mhzipyRootFolder);
+                    }}
                     title={`${proj.name} (${proj.code})\n${proj.mhzipyRootFolder}`}
                     style={{
                       display: 'flex',
@@ -1124,9 +1660,17 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                       borderRadius: '5px',
                       cursor: 'pointer',
                       fontSize: '0.78rem',
-                      color: isSelected ? '#ffffff' : '#cbd5e1',
-                      backgroundColor: isSelected ? 'rgba(2, 132, 199, 0.35)' : 'transparent',
-                      border: isSelected ? '1px solid rgba(56, 189, 248, 0.5)' : '1px solid transparent',
+                      color: isSelected || isFocusedMh ? '#ffffff' : '#cbd5e1',
+                      backgroundColor: isFocusedMh
+                        ? 'rgba(2, 132, 199, 0.38)'
+                        : isSelected
+                          ? 'rgba(2, 132, 199, 0.28)'
+                          : 'transparent',
+                      border: isFocusedMh
+                        ? '1px solid rgba(56, 189, 248, 0.8)'
+                        : isSelected
+                          ? '1px solid rgba(56, 189, 248, 0.45)'
+                          : '1px solid transparent',
                     }}
                   >
                     <span style={{ flexShrink: 0, fontSize: '0.76rem' }}>🗂️</span>
@@ -1167,6 +1711,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
       {qaMenu &&
         createPortal(
           <div
+            className="context-menu"
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             style={{
@@ -1185,6 +1730,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             }}
           >
             <div
+              className="context-menu-item"
               onClick={() => {
                 const parentGrp = qaMenu.targetKind === 'group' ? qaMenu.targetId : null;
                 setQaMenu(null);
@@ -1206,6 +1752,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             <div style={{ height: '1px', backgroundColor: 'rgba(148, 163, 184, 0.16)', margin: '4px 0' }} />
 
             <div
+              className={`context-menu-item ${selectedItemIds.size > 0 ? '' : 'disabled'}`}
               onClick={() => {
                 if (selectedItemIds.size === 0) return;
                 setQaMenu(null);
@@ -1226,6 +1773,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             </div>
 
             <div
+              className={`context-menu-item ${selectedItemIds.size > 0 ? '' : 'disabled'}`}
               onClick={() => {
                 if (selectedItemIds.size === 0) return;
                 setQaMenu(null);
@@ -1246,6 +1794,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             </div>
 
             <div
+              className={`context-menu-item ${qaClipboard ? '' : 'disabled'}`}
               onClick={() => {
                 if (!qaClipboard) return;
                 const destGrp =
@@ -1274,28 +1823,57 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             <div style={{ height: '1px', backgroundColor: 'rgba(148, 163, 184, 0.16)', margin: '4px 0' }} />
 
             {qaMenu.targetId && (
-              <div
-                onClick={() => {
-                  const targetId = qaMenu.targetId!;
-                  const node = visibleNodes.find((v) => v.id === targetId);
-                  setQaMenu(null);
-                  if (node) handleStartRename(node.id, node.name);
-                }}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '6px 10px',
-                  borderRadius: '5px',
-                  cursor: 'pointer',
-                }}
-              >
-                <span>✏️ Rename</span>
-                <span style={{ color: '#64748b', fontSize: '0.72rem' }}>F2</span>
-              </div>
+              <>
+                <div
+                  className="context-menu-item"
+                  onClick={() => {
+                    const targetId = qaMenu.targetId!;
+                    const node = visibleNodes.find((v) => v.id === targetId);
+                    setQaMenu(null);
+                    if (node) handleStartRename(node.id, node.name);
+                  }}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '6px 10px',
+                    borderRadius: '5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>
+                    {qaMenu.targetKind === 'item'
+                      ? '✏️ Rename Display Name'
+                      : '✏️ Rename Group'}
+                  </span>
+                  <span style={{ color: '#64748b', fontSize: '0.72rem' }}>F2</span>
+                </div>
+                {qaMenu.targetKind === 'item' && items.find((i) => i.id === qaMenu.targetId)?.alias && (
+                  <div
+                    className="context-menu-item"
+                    onClick={() => {
+                      const targetId = qaMenu.targetId!;
+                      setQaMenu(null);
+                      handleResetItemAlias(targetId);
+                    }}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 10px',
+                      borderRadius: '5px',
+                      cursor: 'pointer',
+                      color: '#94a3b8',
+                    }}
+                  >
+                    <span>↺ Reset Original Name</span>
+                  </div>
+                )}
+              </>
             )}
 
             <div
+              className="context-menu-item delete"
               onClick={() => {
                 const kind = qaMenu.targetKind;
                 const targetId = qaMenu.targetId;

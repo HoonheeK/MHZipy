@@ -66,6 +66,7 @@ import { TextToMdIngestionModal } from './TextToMdIngestionModal';
 import LinkDialog from './LinkDialog';
 import LinkMenu from './LinkMenu';
 import { navigateToLink, slugifyHeading } from './linkUtils';
+import { MHZIPY_FILE_ICONS } from '../assets/file-icons';
 
 const parseEscapeSequences = (str: string): string => {
   return str.replace(/\\([nt\\])/g, (_m, ch) => {
@@ -120,6 +121,11 @@ interface MarkdownEditorProps {
   onDetachTab?: (path: string, name: string) => void;
   onSplitModeChange?: (mode: 'none' | 'vertical' | 'horizontal') => void;
   onFileRenamed?: (oldPath: string, newPath: string) => void;
+  canReopenClosed?: boolean;
+  restorableSessionCount?: number;
+  onReopenClosed?: () => void;
+  onRestoreSession?: () => void;
+  onOpenFileDialog?: () => void;
   isSyncEnabled?: boolean;
   onToggleSync?: (initZoom?: number, initRatioY?: number, initRatioX?: number) => void;
   externalSyncZoom?: { zoom: number; seq: number } | null;
@@ -239,6 +245,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   onDetachTab,
   onSplitModeChange,
   onFileRenamed,
+  canReopenClosed = false,
+  restorableSessionCount = 0,
+  onReopenClosed,
+  onRestoreSession,
+  onOpenFileDialog,
   isSyncEnabled = false,
   onToggleSync,
   externalSyncZoom,
@@ -1518,15 +1529,25 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         handleSave();
         return;
       }
-      // 2. Ctrl+Z (Undo) - without Shift
+      // 2. Ctrl+Z (Undo) - without Shift (Disabled in Alt+F Reading Mode)
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (isFullscreenRef.current || !!document.fullscreenElement) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         handleUndo();
         return;
       }
-      // 3. Ctrl+Y or Ctrl+Shift+Z (Redo)
+      // 3. Ctrl+Y or Ctrl+Shift+Z (Redo) (Disabled in Alt+F Reading Mode)
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        if (isFullscreenRef.current || !!document.fullscreenElement) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         handleRedo();
@@ -1555,6 +1576,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'h') {
+        if (isFullscreenRef.current || !!document.fullscreenElement) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setShowSearchBar(true);
@@ -2389,7 +2415,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       >
         <div className="mhz-md-titlebar-left">
           <div className="mhz-md-app-icon">
-            <FileText size={17} />
+            <img
+              src={isTextFile ? MHZIPY_FILE_ICONS.txt : MHZIPY_FILE_ICONS.md}
+              alt={isTextFile ? 'TXT' : 'MD'}
+              width={18}
+              height={18}
+              style={{ objectFit: 'contain', display: 'block', pointerEvents: 'none' }}
+            />
           </div>
           {isRenamingHeader ? (
             <input
@@ -2502,11 +2534,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                         title={`${tab.path}\n(Right-click for options)`}
                       >
                         <span className="mhz-md-file-combo-item-name">{tab.name}</span>
-                        {openTabs.length > 1 && onCloseTab && (
+                        {onCloseTab && (
                           <button
                             type="button"
                             className="mhz-md-file-combo-item-close"
-                            title="Close from Window"
+                            title="Close File (Ctrl+W)"
                             onClick={(ev) => {
                               ev.stopPropagation();
                               onCloseTab(tab.key);
@@ -2518,6 +2550,100 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                       </div>
                     );
                   })}
+                  {(onOpenFileDialog || (canReopenClosed && onReopenClosed) || (restorableSessionCount > 0 && onRestoreSession)) && (
+                    <div
+                      style={{
+                        borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                        marginTop: '4px',
+                        paddingTop: '4px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '2px',
+                      }}
+                    >
+                      {onOpenFileDialog && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFileComboOpen(false);
+                            onOpenFileDialog();
+                          }}
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '6px 9px',
+                            border: 'none',
+                            borderRadius: '6px',
+                            background: 'transparent',
+                            color: '#7dd3fc',
+                            fontSize: '12px',
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <span>📂</span>
+                          <span>Open File...</span>
+                        </button>
+                      )}
+                      {canReopenClosed && onReopenClosed && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFileComboOpen(false);
+                            onReopenClosed();
+                          }}
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '6px 9px',
+                            border: 'none',
+                            borderRadius: '6px',
+                            background: 'transparent',
+                            color: '#7dd3fc',
+                            fontSize: '12px',
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <span>↺</span>
+                          <span>Reopen Closed (Ctrl+Shift+T)</span>
+                        </button>
+                      )}
+                      {restorableSessionCount > 0 && onRestoreSession && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFileComboOpen(false);
+                            onRestoreSession();
+                          }}
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '6px 9px',
+                            border: 'none',
+                            borderRadius: '6px',
+                            background: 'transparent',
+                            color: '#7dd3fc',
+                            fontSize: '12px',
+                            fontWeight: 500,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <span>↺</span>
+                          <span>Restore Previous Session ({restorableSessionCount})</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -2538,6 +2664,34 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             >
               {fileName}
             </span>
+          )}
+          {openTabs && openTabs.length > 0 && onCloseTab && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const currentKey = (filePath || '').trim().replace(/\\/g, '/').toLowerCase();
+                if (currentKey) onCloseTab(currentKey);
+              }}
+              title="Close Current File (Ctrl+W)"
+              style={{
+                background: 'rgba(255, 255, 255, 0.06)',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+                color: '#94a3b8',
+                width: '22px',
+                height: '22px',
+                borderRadius: '5px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '11px',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              ✕
+            </button>
           )}
           <button
             type="button"
@@ -3189,6 +3343,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                   activeMatchIndex={totalSearchMatches > 0 ? safeMatchIndex : undefined}
                   onOpenLinkDialog={handleOpenLinkDialogFromWysiwyg}
                   registerInsertLinkAction={registerWysiwygInsertLink}
+                  readOnly={isFullscreen}
                 />
               </div>
             )}
@@ -3222,8 +3377,15 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                       lineHeight: 1.6
                     }}
                     value={content}
-                    onChange={(e) => updateContentWithHistory(e.target.value)}
-                    onKeyDown={handleSourceKeyDown}
+                    readOnly={isFullscreen}
+                    onChange={(e) => {
+                      if (isFullscreen) return;
+                      updateContentWithHistory(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isFullscreen) return;
+                      handleSourceKeyDown(e);
+                    }}
                     onSelect={handleTextareaSelect}
                     onKeyUp={handleTextareaSelect}
                     onClick={handleTextareaSelect}
@@ -3618,7 +3780,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             <Edit3 size={14} className="icon" />
             <span>Rename</span>
           </button>
-          {openTabs && openTabs.length > 1 && onCloseTab && fileContextMenu.targetKey && (
+          {openTabs && openTabs.length > 0 && onCloseTab && fileContextMenu.targetKey && (
             <button
               type="button"
               className="mhz-md-header-context-item danger"
@@ -3631,7 +3793,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
               }}
             >
               <X size={14} className="icon" />
-              <span>Close from Window</span>
+              <span>Close Current File (Ctrl+W)</span>
             </button>
           )}
         </div>
@@ -3659,6 +3821,20 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             <span>Next (↓)</span>
           </button>
           <div className="mhz-md-zen-nav-divider" />
+          <span
+            style={{
+              fontSize: '11px',
+              color: '#94a3b8',
+              padding: '0 6px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              userSelect: 'none',
+            }}
+            title="Editing is locked in Reading Mode (Alt+F)"
+          >
+            🔒 Read-Only
+          </span>
           <button
             type="button"
             className="mhz-md-zen-exit-pill"

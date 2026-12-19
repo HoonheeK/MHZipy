@@ -1434,6 +1434,7 @@ export interface TreeEditableCellProps {
   activeMatchIndex?: number;
   onOpenLinkDialog?: (initialText: string, onInsert: (url: string, text?: string) => void) => void;
   registerInsertLinkAction?: (fn: (() => void) | null) => void;
+  readOnly?: boolean;
 }
 
 /**
@@ -1451,7 +1452,8 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
   searchCaseSensitive = false,
   activeMatchIndex,
   onOpenLinkDialog,
-  registerInsertLinkAction
+  registerInsertLinkAction,
+  readOnly = false
 }) => {
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set());
@@ -1491,6 +1493,21 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
   const [colorNav, setColorNav] = useState<{ col: 'text' | 'bg'; row: number }>({ col: 'text', row: 0 });
   const [contextMenuState, setContextMenuState] = useState<{ x: number; y: number; blockId: string } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // When entering read-only mode (e.g. Alt+F Reading Mode), dismiss all editing popups/selections
+  useEffect(() => {
+    if (!readOnly) return;
+    setFocusedBlockId(null);
+    setSelectedBlockIds(new Set());
+    setSlashMenuState(null);
+    setGripMenuState(null);
+    setContextMenuState(null);
+    setSelectedImageInfo(null);
+    setTrimmingImage(null);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }, [readOnly]);
 
   // Clamp Grip & Block context menus within the viewport (rendered via Portal so CSS zoom never offsets coordinates)
   useLayoutEffect(() => {
@@ -3970,7 +3987,10 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
             {/* Left Grip Handle & Actions */}
             <div
               className="mhz-td-block-gutter"
-              onContextMenu={(e) => handleGripContextMenu(e, block.id)}
+              onContextMenu={(e) => {
+                if (readOnly) return;
+                handleGripContextMenu(e, block.id);
+              }}
             >
               {isHeading && (
                 <div
@@ -3986,24 +4006,27 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
               )}
               <span
                 className="mhz-td-line-number"
-                title="Click to select block (Shift: range select, Ctrl: multi-select)"
+                title={readOnly ? undefined : "Click to select block (Shift: range select, Ctrl: multi-select)"}
                 onClick={(e) => {
+                  if (readOnly) return;
                   e.stopPropagation();
                   handleSelectBlock(block.id, e);
                 }}
               >
                 {idx + 1}
               </span>
-              <div
-                className={`mhz-td-grip ${isBeingDragged ? 'grabbing' : ''}`}
-                title={selectedBlockIds.size > 1 && selectedBlockIds.has(block.id)
-                  ? `Drag to move ${selectedBlockIds.size} selected blocks (Right-click: menu)`
-                  : "Drag to move block (Shift/Ctrl click: multi-select, Right-click: menu)"}
-                onPointerDown={(e) => handleGripPointerDown(e, block.id)}
-                onContextMenu={(e) => handleGripContextMenu(e, block.id)}
-              >
-                <GripVertical size={13} />
-              </div>
+              {!readOnly && (
+                <div
+                  className={`mhz-td-grip ${isBeingDragged ? 'grabbing' : ''}`}
+                  title={selectedBlockIds.size > 1 && selectedBlockIds.has(block.id)
+                    ? `Drag to move ${selectedBlockIds.size} selected blocks (Right-click: menu)`
+                    : "Drag to move block (Shift/Ctrl click: multi-select, Right-click: menu)"}
+                  onPointerDown={(e) => handleGripPointerDown(e, block.id)}
+                  onContextMenu={(e) => handleGripContextMenu(e, block.id)}
+                >
+                  <GripVertical size={13} />
+                </div>
+              )}
             </div>
 
             {/* Block Body */}
@@ -4051,8 +4074,10 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                     <div
                       className="mhz-td-checkbox-icon"
                       contentEditable={false}
+                      style={readOnly ? { cursor: 'default' } : undefined}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (readOnly) return;
                         handleToggleCheckbox(block.id);
                       }}
                     >
@@ -4065,7 +4090,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                   )}
 
                   {/* Table quick row/column controls */}
-                  {block.type === 'table' && !block.isRaw && (
+                  {block.type === 'table' && !block.isRaw && !readOnly && (
                     <div className="mhz-td-table-controls" contentEditable={false}>
                       <button
                         type="button"
@@ -4121,11 +4146,17 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                     dataBlockId={block.id}
                     html={highlightedHtmlMap.get(block.id) ?? (block.html || '')}
                     className={getBlockClassName(block)}
-                    isEditing={true}
-                    onInput={(e) => handleBlockInput(e, block.id)}
-                    onKeyDown={(e) => handleBlockKeyDown(e, block.id)}
+                    isEditing={!readOnly}
+                    onInput={(e) => {
+                      if (readOnly) return;
+                      handleBlockInput(e, block.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (readOnly) return;
+                      handleBlockKeyDown(e, block.id);
+                    }}
                     onFocus={() => {
-                      if (isShiftSelectingRef.current) return;
+                      if (readOnly || isShiftSelectingRef.current) return;
                       setFocusedBlockId(block.id);
                       setSelectedBlockIds(prev => {
                         if (prev.size > 1 && prev.has(block.id)) return prev;
@@ -4141,7 +4172,7 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                         e.preventDefault();
                         e.stopPropagation();
                         const rawHref = linkEl.getAttribute('href') || linkEl.href;
-                        if (e.ctrlKey || e.metaKey) {
+                        if (readOnly || e.ctrlKey || e.metaKey) {
                           void navigateToLink(rawHref, baseDir, blocksRef.current);
                           return;
                         }
@@ -4155,6 +4186,8 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                         });
                         return;
                       }
+
+                      if (readOnly) return;
 
                       setFocusedBlockId(block.id);
                       handleSelectBlock(block.id, e);
@@ -4174,10 +4207,22 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
                         setSelectedImageInfo(null);
                       }
                     }}
-                    onMouseDown={(e) => handleBlockMouseDown(e, block.id)}
-                    onMouseMove={(e) => handleBlockMouseMove(e, block.id)}
-                    onMouseUp={() => handleBlockMouseUp(block.id)}
-                    onContextMenu={(e) => handleBlockContextMenu(e, block.id)}
+                    onMouseDown={(e) => {
+                      if (readOnly) return;
+                      handleBlockMouseDown(e, block.id);
+                    }}
+                    onMouseMove={(e) => {
+                      if (readOnly) return;
+                      handleBlockMouseMove(e, block.id);
+                    }}
+                    onMouseUp={() => {
+                      if (readOnly) return;
+                      handleBlockMouseUp(block.id);
+                    }}
+                    onContextMenu={(e) => {
+                      if (readOnly) return;
+                      handleBlockContextMenu(e, block.id);
+                    }}
                   />
 
                   {/* Heading Fold Indicator Pill */}
@@ -4469,19 +4514,21 @@ export const TreeEditableCell: React.FC<TreeEditableCellProps> = ({
         />
       )}
 
-      {/* Add New Block Button at Bottom */}
-      <button
-        className="mhz-td-add-btn"
-        onClick={() => {
-          const newId = generateId();
-          const newBlock: Block = { id: newId, type: 'paragraph', html: '', indent: 0 };
-          onUpdateBlocks([...blocks, newBlock]);
-          focusBlock(newId, 0);
-        }}
-      >
-        <Plus size={14} />
-        <span>Add Block</span>
-      </button>
+      {/* Add New Block Button at Bottom (Hidden in Read-Only / Alt+F mode) */}
+      {!readOnly && (
+        <button
+          className="mhz-td-add-btn"
+          onClick={() => {
+            const newId = generateId();
+            const newBlock: Block = { id: newId, type: 'paragraph', html: '', indent: 0 };
+            onUpdateBlocks([...blocks, newBlock]);
+            focusBlock(newId, 0);
+          }}
+        >
+          <Plus size={14} />
+          <span>Add Block</span>
+        </button>
+      )}
 
       {/* Right-Click Floating Selection Context Menu (Portal to document.body to stay unzoomed and viewport-clamped) */}
       {contextMenuState && createPortal(

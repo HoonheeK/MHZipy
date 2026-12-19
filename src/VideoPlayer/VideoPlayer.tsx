@@ -20,6 +20,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { getMhzipyFileIconKind } from '../assets/file-icons';
 import './VideoPlayer.css';
 
 interface VideoPlayerProps {
@@ -56,6 +57,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const clickTimerRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
+
+  // 현재 재생 중인 파일 형식(video / audio)에 맞는 전용 윈도우 앱 아이콘 적용
+  const activeMediaName = (currentIndex >= 0 && playlist[currentIndex]?.file_name) || initialFilePath || '';
+  useEffect(() => {
+    const kind = getMhzipyFileIconKind(activeMediaName) === 'audio' ? 'audio' : 'video';
+    invoke('set_window_icon_by_kind', { kind }).catch(() => {});
+  }, [activeMediaName]);
 
   const showOsd = useCallback((icon: React.ReactNode, text: string) => {
     if (osdTimerRef.current) {

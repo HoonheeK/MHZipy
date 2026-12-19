@@ -227,6 +227,47 @@
   color: #ffffff;
 }
 
+.brand-menu-item.disabled,
+.brand-menu-item:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.tb-create-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tb-create-dropdown {
+  position: absolute;
+  min-width: 245px;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 2000;
+}
+
+.tb-address-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 2500;
+  max-width: min(80vw, 720px);
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #f1f5f9;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.65);
+  font-size: 12px;
+  font-family: Consolas, "Cascadia Mono", "Segoe UI", monospace;
+  line-height: 1.4;
+  word-break: break-all;
+  white-space: normal;
+  pointer-events: none;
+}
+
 .brand-menu-item:hover svg {
   color: var(--tb-accent);
 }
@@ -455,6 +496,7 @@
 }
 
 .tb-address-bar {
+  position: relative;
   display: flex;
   align-items: center;
   flex: 1 1 120px;

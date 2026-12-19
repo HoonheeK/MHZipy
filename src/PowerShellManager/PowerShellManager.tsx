@@ -379,6 +379,10 @@ const PowerShellManager: React.FC<PowerShellManagerProps> = ({
   const [snippets, setSnippets] = useState<PowerShellSnippet[]>(DEFAULT_SNIPPETS);
   const [history, setHistory] = useState<PowerShellRunRecord[]>([]);
 
+  useEffect(() => {
+    invoke('set_window_icon_by_kind', { kind: 'ps1' }).catch(() => {});
+  }, []);
+
   // Tree expansion & selection state
   const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(
     () => new Set(DEFAULT_FOLDERS.map((f) => f.id))

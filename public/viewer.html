@@ -163,6 +163,172 @@
             background: rgba(239, 68, 68, 0.25);
             color: #fca5a5;
         }
+        .pdf-close-current-btn {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #94a3b8;
+            width: 24px;
+            height: 24px;
+            border-radius: 6px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            cursor: pointer;
+            flex-shrink: 0;
+            -webkit-app-region: no-drag;
+            transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+        }
+        .pdf-close-current-btn:hover {
+            background: rgba(239, 68, 68, 0.22);
+            border-color: rgba(239, 68, 68, 0.45);
+            color: #fca5a5;
+        }
+        .pdf-combo-footer-sep {
+            height: 1px;
+            background: rgba(255, 255, 255, 0.1);
+            margin: 4px 2px;
+        }
+        .pdf-combo-footer-btn {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 9px;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: #7dd3fc;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            text-align: left;
+            transition: background-color 0.12s ease;
+        }
+        .pdf-combo-footer-btn:hover {
+            background: rgba(56, 189, 248, 0.16);
+            color: #e0f2fe;
+        }
+        #pdf-empty-state {
+            display: none;
+            width: 100%;
+            min-height: calc(100vh - 88px);
+            align-items: center;
+            justify-content: center;
+            padding: 28px;
+            box-sizing: border-box;
+        }
+        .pdf-empty-card {
+            width: 100%;
+            max-width: 520px;
+            padding: 36px 28px;
+            border-radius: 16px;
+            border: 2px dashed rgba(148, 163, 184, 0.35);
+            background: rgba(15, 23, 42, 0.55);
+            backdrop-filter: blur(10px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            gap: 12px;
+            transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+        }
+        .pdf-empty-card.drag-over {
+            border-color: #38bdf8;
+            background: rgba(56, 189, 248, 0.12);
+            transform: scale(1.01);
+        }
+        .pdf-empty-icon {
+            font-size: 46px;
+            line-height: 1;
+            filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.35));
+        }
+        .pdf-empty-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: #f1f5f9;
+            letter-spacing: -0.01em;
+        }
+        .pdf-empty-sub {
+            font-size: 13px;
+            color: #94a3b8;
+            line-height: 1.5;
+        }
+        .pdf-empty-actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            margin-top: 8px;
+        }
+        .pdf-empty-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            padding: 9px 16px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            border: 1px solid rgba(255, 255, 255, 0.15);
+            transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+        }
+        .pdf-empty-btn.primary {
+            background: #2563eb;
+            border-color: #3b82f6;
+            color: #ffffff;
+        }
+        .pdf-empty-btn.primary:hover {
+            background: #1d4ed8;
+        }
+        .pdf-empty-btn.restore {
+            background: rgba(56, 189, 248, 0.14);
+            border-color: rgba(56, 189, 248, 0.45);
+            color: #7dd3fc;
+        }
+        .pdf-empty-btn.restore:hover {
+            background: rgba(56, 189, 248, 0.24);
+            color: #e0f2fe;
+        }
+        .pdf-empty-session-preview {
+            margin-top: 4px;
+            max-width: 100%;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 6px;
+        }
+        .pdf-empty-session-chip {
+            font-size: 11px;
+            color: #cbd5e1;
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 999px;
+            padding: 3px 9px;
+            max-width: 210px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .pdf-empty-shortcuts {
+            margin-top: 10px;
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 14px;
+            font-size: 11.5px;
+            color: #64748b;
+        }
+        .pdf-empty-shortcuts kbd {
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 4px;
+            padding: 1px 5px;
+            font-family: inherit;
+            font-size: 10.5px;
+            color: #cbd5e1;
+        }
         #pdf-file-context-menu {
             display: none;
             position: fixed;
@@ -1815,13 +1981,7 @@
 <body>
     <header id="pdf-custom-header" data-tauri-drag-region>
         <div id="pdf-header-left" data-tauri-drag-region>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-            </svg>
+            <img src="pdf-icon.png" alt="PDF" width="17" height="17" style="flex-shrink: 0; object-fit: contain; pointer-events: none;" />
             <div id="pdf-file-combobox" class="pdf-file-combobox">
                 <button type="button" id="pdf-file-combo-btn" class="pdf-file-combo-btn" title="Switch open PDF (Right-click for options)">
                     <span id="pdf-header-filename">PDF Viewer</span>
@@ -1830,6 +1990,7 @@
                 </button>
                 <div id="pdf-file-combo-menu" class="pdf-file-combo-menu"></div>
             </div>
+            <button type="button" id="btn-close-current-pdf" class="pdf-close-current-btn" title="Close Current PDF (Ctrl+W)" style="display: none;">✕</button>
         </div>
         <div id="pdf-file-context-menu"></div>
 
@@ -1938,6 +2099,9 @@
             <div id="primary-drop-overlay" class="pane-drop-overlay">
                 <div class="pane-drop-badge">Drop PDF here to view in Primary Pane</div>
             </div>
+            <div id="external-pdf-drop-overlay" class="pane-drop-overlay" style="position: fixed; inset: 40px 0 0 0; z-index: 4000;">
+                <div class="pane-drop-badge" id="external-pdf-drop-badge">📄 Drop PDF file(s) here to open</div>
+            </div>
             <div id="region-select-overlay">
                 <div id="region-select-box"></div>
             </div>
@@ -1958,6 +2122,22 @@
 
             <div id="viewer-scroll-container">
                 <div id="loading">Loading PDF...</div>
+                <div id="pdf-empty-state">
+                    <div class="pdf-empty-card" id="pdf-empty-drop-card">
+                        <div class="pdf-empty-icon">📄</div>
+                        <div class="pdf-empty-title">Drop PDF files here</div>
+                        <div class="pdf-empty-sub">Drag &amp; drop one or more PDF files from Explorer or MHZipy</div>
+                        <div class="pdf-empty-actions">
+                            <button type="button" id="btn-empty-open-pdf" class="pdf-empty-btn primary">📂 Open PDF File...</button>
+                            <button type="button" id="btn-empty-restore-session" class="pdf-empty-btn restore" style="display: none;">↺ Restore Previous Session</button>
+                        </div>
+                        <div id="pdf-empty-session-preview" class="pdf-empty-session-preview" style="display: none;"></div>
+                        <div class="pdf-empty-shortcuts">
+                            <span><kbd>Ctrl</kbd>+<kbd>W</kbd> Close current PDF</span>
+                            <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> Reopen / Restore</span>
+                        </div>
+                    </div>
+                </div>
                 <div id="viewer-content"></div>
             </div>
             <div id="page-indicator">
@@ -5544,11 +5724,272 @@
             // Multi-PDF Single-Window Combobox, View State Memory (Page+Zoom), Split View & Drag-Drop
             // ====================================================
             const PDF_PAGE_MEMORY_KEY = 'mhzipy_pdf_reading_pages_v1';
+            const PDF_LAST_SESSION_KEY = 'mhzipy_pdf_last_session_v1';
+            const PDF_CLOSED_TABS_KEY = 'mhzipy_pdf_closed_tabs_v1';
             const openPdfTabs = []; // { key, path, title, pageNum, scale, isFitWidth, offsetRatio }
+            let closedPdfTabsStack = [];
+            try {
+                const rawClosed = localStorage.getItem(PDF_CLOSED_TABS_KEY);
+                if (rawClosed) {
+                    const parsed = JSON.parse(rawClosed);
+                    if (Array.isArray(parsed)) closedPdfTabsStack = parsed.filter(t => t && t.path).slice(-20);
+                }
+            } catch (_) {}
             let activePdfTabKey = '';
             let splitMode = 'none'; // 'none' | 'vertical' | 'horizontal'
             let secondaryPdfTabKey = '';
             let splitRatio = 0.5;
+
+            function loadLastPdfSession() {
+                try {
+                    const raw = localStorage.getItem(PDF_LAST_SESSION_KEY);
+                    if (!raw) return null;
+                    const parsed = JSON.parse(raw);
+                    if (parsed && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
+                        return parsed;
+                    }
+                } catch (_) {}
+                return null;
+            }
+
+            function saveOpenSessionSnapshot() {
+                if (isEmbedSplitPane || openPdfTabs.length === 0) return;
+                try {
+                    const payload = {
+                        tabs: openPdfTabs.map(t => ({
+                            key: t.key,
+                            path: t.path,
+                            title: t.title,
+                            pageNum: t.pageNum || 1,
+                            scale: t.scale || null,
+                            isFitWidth: t.isFitWidth !== false,
+                            offsetRatio: t.offsetRatio || 0,
+                        })),
+                        activeKey: activePdfTabKey,
+                        splitMode,
+                        secondaryKey: secondaryPdfTabKey,
+                        savedAt: Date.now(),
+                    };
+                    localStorage.setItem(PDF_LAST_SESSION_KEY, JSON.stringify(payload));
+                } catch (_) {}
+            }
+
+            function saveClosedPdfTabsStack() {
+                if (isEmbedSplitPane) return;
+                try {
+                    localStorage.setItem(PDF_CLOSED_TABS_KEY, JSON.stringify(closedPdfTabsStack.slice(-20)));
+                } catch (_) {}
+            }
+
+            function pushClosedPdfTab(tab) {
+                if (isEmbedSplitPane || !tab || !tab.path) return;
+                closedPdfTabsStack = closedPdfTabsStack.filter(t => t.key !== tab.key);
+                closedPdfTabsStack.push({
+                    key: tab.key,
+                    path: tab.path,
+                    title: tab.title,
+                    pageNum: tab.pageNum || 1,
+                });
+                if (closedPdfTabsStack.length > 20) {
+                    closedPdfTabsStack = closedPdfTabsStack.slice(-20);
+                }
+                saveClosedPdfTabsStack();
+            }
+
+            function getRestorableSessionTabs() {
+                const session = loadLastPdfSession();
+                if (!session) return [];
+                const openKeySet = new Set(openPdfTabs.map(t => t.key));
+                return session.tabs.filter(t => t && t.path && !openKeySet.has(normalizePdfTabKey(t.path)));
+            }
+
+            function getReopenableClosedTab() {
+                const openKeySet = new Set(openPdfTabs.map(t => t.key));
+                for (let i = closedPdfTabsStack.length - 1; i >= 0; i--) {
+                    const t = closedPdfTabsStack[i];
+                    if (t && t.path && !openKeySet.has(normalizePdfTabKey(t.path))) {
+                        return t;
+                    }
+                }
+                return null;
+            }
+
+            const emptyStateEl = document.getElementById('pdf-empty-state');
+            const emptyDropCardEl = document.getElementById('pdf-empty-drop-card');
+            const btnEmptyOpenPdf = document.getElementById('btn-empty-open-pdf');
+            const btnEmptyRestoreSession = document.getElementById('btn-empty-restore-session');
+            const emptySessionPreviewEl = document.getElementById('pdf-empty-session-preview');
+            const btnCloseCurrentPdf = document.getElementById('btn-close-current-pdf');
+            const externalDropOverlayEl = document.getElementById('external-pdf-drop-overlay');
+
+            function updateEmptyStateRestoreUI() {
+                if (!btnEmptyRestoreSession || !emptySessionPreviewEl) return;
+                const restorable = getRestorableSessionTabs();
+                if (restorable.length > 0) {
+                    btnEmptyRestoreSession.style.display = 'inline-flex';
+                    btnEmptyRestoreSession.textContent = `↺ Restore Last Session (${restorable.length})`;
+                    emptySessionPreviewEl.innerHTML = '';
+                    const maxChips = 6;
+                    restorable.slice(0, maxChips).forEach((t) => {
+                        const chip = document.createElement('span');
+                        chip.className = 'pdf-empty-session-chip';
+                        chip.title = t.path;
+                        chip.textContent = t.title || getFileNameFromPath(t.path);
+                        emptySessionPreviewEl.appendChild(chip);
+                    });
+                    if (restorable.length > maxChips) {
+                        const more = document.createElement('span');
+                        more.className = 'pdf-empty-session-chip';
+                        more.textContent = `+${restorable.length - maxChips} more`;
+                        emptySessionPreviewEl.appendChild(more);
+                    }
+                    emptySessionPreviewEl.style.display = 'flex';
+                } else {
+                    btnEmptyRestoreSession.style.display = 'none';
+                    emptySessionPreviewEl.style.display = 'none';
+                }
+            }
+
+            function hideEmptyPdfState() {
+                if (emptyStateEl) emptyStateEl.style.display = 'none';
+                emptyDropCardEl?.classList.remove('drag-over');
+            }
+
+            function enterEmptyPdfState() {
+                if (isEmbedSplitPane) return;
+                if (pdfDoc) {
+                    try { pdfDoc.destroy(); } catch (_) {}
+                    pdfDoc = null;
+                }
+                const container = document.getElementById('viewer-content');
+                if (container) container.innerHTML = '';
+                const loadingEl = document.getElementById('loading');
+                if (loadingEl) loadingEl.style.display = 'none';
+                const pageIndicator = document.getElementById('page-indicator');
+                if (pageIndicator) pageIndicator.style.display = 'none';
+                const outlineEl = document.getElementById('outline-container');
+                if (outlineEl) outlineEl.innerHTML = '';
+                const pagesEl = document.getElementById('pages-container');
+                if (pagesEl) pagesEl.innerHTML = '';
+
+                activePdfTabKey = '';
+                secondaryPdfTabKey = '';
+                applyPdfPathToUI('', 'PDF Viewer');
+                if (statusPathTextEl) statusPathTextEl.textContent = 'Drop PDF files here or click Open PDF';
+                if (btnCloseCurrentPdf) btnCloseCurrentPdf.style.display = 'none';
+                if (emptyStateEl) emptyStateEl.style.display = 'flex';
+                updateEmptyStateRestoreUI();
+                renderPdfComboMenu();
+            }
+
+            async function openPdfFilesFromPaths(paths) {
+                if (!Array.isArray(paths) || paths.length === 0) return;
+                const pdfFiles = paths.filter((p) => typeof p === 'string' && p.trim().toLowerCase().endsWith('.pdf'));
+                if (pdfFiles.length === 0) {
+                    showToast('Only PDF (.pdf) files are supported.', '⚠️', 2200);
+                    return;
+                }
+                hideEmptyPdfState();
+                for (const p of pdfFiles) {
+                    upsertPdfTab(p, getFileNameFromPath(p));
+                }
+                await switchToPdfTab(pdfFiles[0], getFileNameFromPath(pdfFiles[0]));
+                saveOpenSessionSnapshot();
+                if (pdfFiles.length > 1) {
+                    showToast(`Opened ${pdfFiles.length} PDF files`, '📄', 2200);
+                }
+            }
+
+            async function restorePreviousPdfSession() {
+                const session = loadLastPdfSession();
+                const restorable = getRestorableSessionTabs();
+                if (!session || restorable.length === 0) {
+                    showToast('No previous PDF session to restore.', 'ℹ️', 2000);
+                    return false;
+                }
+                hideEmptyPdfState();
+                for (const t of session.tabs) {
+                    if (!t || !t.path) continue;
+                    const tab = upsertPdfTab(t.path, t.title || getFileNameFromPath(t.path));
+                    if (tab) {
+                        if (t.pageNum) tab.pageNum = t.pageNum;
+                        if (t.scale) tab.scale = t.scale;
+                        if (t.isFitWidth !== undefined) tab.isFitWidth = t.isFitWidth;
+                        if (typeof t.offsetRatio === 'number') tab.offsetRatio = t.offsetRatio;
+                    }
+                }
+                const targetTab =
+                    openPdfTabs.find(t => t.key === session.activeKey) ||
+                    openPdfTabs.find(t => t.key === normalizePdfTabKey(restorable[0].path)) ||
+                    openPdfTabs[0];
+                if (targetTab) {
+                    await switchToPdfTab(targetTab.path, targetTab.title);
+                }
+                if (
+                    !isEmbedSplitPane &&
+                    (session.splitMode === 'vertical' || session.splitMode === 'horizontal') &&
+                    openPdfTabs.length >= 2
+                ) {
+                    if (session.secondaryKey) secondaryPdfTabKey = session.secondaryKey;
+                    await setSplitMode(session.splitMode);
+                }
+                saveOpenSessionSnapshot();
+                showToast(`Restored ${restorable.length} PDF file(s)`, '↺', 2400);
+                return true;
+            }
+
+            async function reopenLastClosedPdfTab() {
+                const openKeySet = new Set(openPdfTabs.map(t => t.key));
+                while (closedPdfTabsStack.length > 0) {
+                    const popped = closedPdfTabsStack.pop();
+                    saveClosedPdfTabsStack();
+                    if (popped && popped.path && !openKeySet.has(normalizePdfTabKey(popped.path))) {
+                        hideEmptyPdfState();
+                        await switchToPdfTab(popped.path, popped.title || getFileNameFromPath(popped.path));
+                        saveOpenSessionSnapshot();
+                        showToast(`Reopened: ${popped.title || getFileNameFromPath(popped.path)}`, '↺', 2000);
+                        return true;
+                    }
+                }
+                return await restorePreviousPdfSession();
+            }
+
+            async function pickAndOpenPdfFiles() {
+                try {
+                    let selected = null;
+                    if (window.__TAURI__?.dialog?.open) {
+                        selected = await window.__TAURI__.dialog.open({
+                            multiple: true,
+                            filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+                        });
+                    } else {
+                        const invoke = getTauriInvoke();
+                        if (invoke) {
+                            selected = await invoke('plugin:dialog|open', {
+                                options: {
+                                    multiple: true,
+                                    filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+                                },
+                            });
+                        }
+                    }
+                    if (!selected) return;
+                    const paths = Array.isArray(selected) ? selected : [selected];
+                    await openPdfFilesFromPaths(paths);
+                } catch (err) {
+                    console.error('Failed to open PDF file dialog:', err);
+                    showToast('Failed to open file dialog.', '⚠️', 2200);
+                }
+            }
+
+            btnEmptyOpenPdf?.addEventListener('click', () => pickAndOpenPdfFiles());
+            btnEmptyRestoreSession?.addEventListener('click', () => restorePreviousPdfSession());
+            btnCloseCurrentPdf?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (activePdfTabKey) {
+                    closePdfTab(activePdfTabKey);
+                }
+            });
 
             function normalizePdfTabKey(p) {
                 return (p || '').trim().replace(/\\/g, '/').toLowerCase();
@@ -5718,21 +6159,19 @@
                 };
                 fileCtxMenu.appendChild(copyBtn);
 
-                if (openPdfTabs.length > 1) {
-                    const sep = document.createElement('div');
-                    sep.className = 'pdf-file-ctx-sep';
-                    fileCtxMenu.appendChild(sep);
+                const sep = document.createElement('div');
+                sep.className = 'pdf-file-ctx-sep';
+                fileCtxMenu.appendChild(sep);
 
-                    const closeTabBtn = document.createElement('button');
-                    closeTabBtn.type = 'button';
-                    closeTabBtn.className = 'pdf-file-ctx-item danger';
-                    closeTabBtn.innerHTML = '<span>✕</span><span>Close from Window</span>';
-                    closeTabBtn.onclick = () => {
-                        closePdfFileContextMenu();
-                        closePdfTab(targetTab.key);
-                    };
-                    fileCtxMenu.appendChild(closeTabBtn);
-                }
+                const closeTabBtn = document.createElement('button');
+                closeTabBtn.type = 'button';
+                closeTabBtn.className = 'pdf-file-ctx-item danger';
+                closeTabBtn.innerHTML = '<span>✕</span><span>Close Current PDF (Ctrl+W)</span>';
+                closeTabBtn.onclick = () => {
+                    closePdfFileContextMenu();
+                    closePdfTab(targetTab.key);
+                };
+                fileCtxMenu.appendChild(closeTabBtn);
 
                 fileCtxMenu.style.display = 'block';
                 const menuW = fileCtxMenu.offsetWidth || 200;
@@ -5754,6 +6193,10 @@
                     }
                 }
 
+                if (btnCloseCurrentPdf) {
+                    btnCloseCurrentPdf.style.display = (!isEmbedSplitPane && openPdfTabs.length > 0) ? 'inline-flex' : 'none';
+                }
+
                 comboMenu.innerHTML = '';
                 for (const tab of openPdfTabs) {
                     const item = document.createElement('div');
@@ -5770,18 +6213,16 @@
                     pageBadge.textContent = `p.${tab.pageNum || 1}`;
                     item.appendChild(pageBadge);
 
-                    if (openPdfTabs.length > 1) {
-                        const closeBtn = document.createElement('button');
-                        closeBtn.type = 'button';
-                        closeBtn.className = 'pdf-file-combo-item-close';
-                        closeBtn.title = 'Close from Window';
-                        closeBtn.textContent = '✕';
-                        closeBtn.onclick = (ev) => {
-                            ev.stopPropagation();
-                            closePdfTab(tab.key);
-                        };
-                        item.appendChild(closeBtn);
-                    }
+                    const closeBtn = document.createElement('button');
+                    closeBtn.type = 'button';
+                    closeBtn.className = 'pdf-file-combo-item-close';
+                    closeBtn.title = 'Close PDF (Ctrl+W)';
+                    closeBtn.textContent = '✕';
+                    closeBtn.onclick = (ev) => {
+                        ev.stopPropagation();
+                        closePdfTab(tab.key);
+                    };
+                    item.appendChild(closeBtn);
 
                     item.draggable = true;
                     item.addEventListener('dragstart', (ev) => {
@@ -5810,6 +6251,54 @@
                     });
 
                     comboMenu.appendChild(item);
+                }
+
+                if (!isEmbedSplitPane) {
+                    const reopenTab = getReopenableClosedTab();
+                    const restorableSession = getRestorableSessionTabs();
+                    const hasFooterActions = true;
+                    if (hasFooterActions) {
+                        if (openPdfTabs.length > 0) {
+                            const sep = document.createElement('div');
+                            sep.className = 'pdf-combo-footer-sep';
+                            comboMenu.appendChild(sep);
+                        }
+
+                        const openBtn = document.createElement('button');
+                        openBtn.type = 'button';
+                        openBtn.className = 'pdf-combo-footer-btn';
+                        openBtn.innerHTML = '<span>📂</span><span>Open PDF File...</span>';
+                        openBtn.onclick = () => {
+                            closePdfComboMenu();
+                            pickAndOpenPdfFiles();
+                        };
+                        comboMenu.appendChild(openBtn);
+
+                        if (reopenTab) {
+                            const reopenBtn = document.createElement('button');
+                            reopenBtn.type = 'button';
+                            reopenBtn.className = 'pdf-combo-footer-btn';
+                            reopenBtn.title = reopenTab.path;
+                            reopenBtn.innerHTML = `<span>↺</span><span>Reopen Closed (Ctrl+Shift+T)</span>`;
+                            reopenBtn.onclick = () => {
+                                closePdfComboMenu();
+                                reopenLastClosedPdfTab();
+                            };
+                            comboMenu.appendChild(reopenBtn);
+                        }
+
+                        if (restorableSession.length > 0) {
+                            const restoreBtn = document.createElement('button');
+                            restoreBtn.type = 'button';
+                            restoreBtn.className = 'pdf-combo-footer-btn';
+                            restoreBtn.innerHTML = `<span>↺</span><span>Restore Previous Session (${restorableSession.length})</span>`;
+                            restoreBtn.onclick = () => {
+                                closePdfComboMenu();
+                                restorePreviousPdfSession();
+                            };
+                            comboMenu.appendChild(restoreBtn);
+                        }
+                    }
                 }
                 if (!isEmbedSplitPane && typeof syncTabsToSecondaryIframe === 'function') {
                     syncTabsToSecondaryIframe();
@@ -5848,17 +6337,28 @@
                 }
                 const idx = openPdfTabs.findIndex(t => t.key === tabKey);
                 if (idx === -1) return;
+                const removedTab = openPdfTabs[idx];
                 const wasActive = tabKey === activePdfTabKey;
                 const wasSecondary = tabKey === secondaryPdfTabKey;
                 if (wasActive) saveCurrentPdfReadingState();
+                // 닫기 전 세션 스냅샷 보존 (마지막 탭을 닫아도 이전 세션 복원 가능)
+                saveOpenSessionSnapshot();
+                pushClosedPdfTab(removedTab);
+                if (removedTab?.path) {
+                    const invoke = getTauriInvoke();
+                    if (invoke) {
+                        invoke('unregister_pdf_tab_path', { pdfPath: removedTab.path }).catch(() => {});
+                    }
+                }
                 openPdfTabs.splice(idx, 1);
                 if (openPdfTabs.length === 0) {
                     activePdfTabKey = '';
                     secondaryPdfTabKey = '';
                     if (splitMode !== 'none') setSplitMode('none');
-                    renderPdfComboMenu();
+                    enterEmptyPdfState();
                     return;
                 }
+                saveOpenSessionSnapshot();
                 if (wasSecondary && splitMode !== 'none') {
                     if (openPdfTabs.length < 2) {
                         setSplitMode('none');
@@ -5886,10 +6386,12 @@
                 const tab = upsertPdfTab(newPdfPath, newTitle);
                 if (!tab) return;
 
+                hideEmptyPdfState();
                 const isSameLoaded = (tab.key === activePdfTabKey && Boolean(pdfDoc));
                 activePdfTabKey = tab.key;
                 applyPdfPathToUI(tab.path, tab.title);
                 renderPdfComboMenu();
+                saveOpenSessionSnapshot();
 
                 if (isEmbedSplitPane && window.parent && window.parent !== window) {
                     window.parent.postMessage({
@@ -6575,21 +7077,88 @@
                     closePdfFileContextMenu();
                     splitMenuEl?.classList.remove('open');
                     overflowMenuEl?.classList.remove('open');
+                    return;
+                }
+
+                const tagName = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+                const isEditableTarget = tagName === 'input' || tagName === 'textarea' || (e.target && e.target.isContentEditable);
+                if (isEditableTarget) return;
+
+                // Ctrl+W: 현재 열려 있는 PDF 탭만 닫기 (이미 빈 상태면 창 닫기)
+                if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w') {
+                    e.preventDefault();
+                    if (activePdfTabKey && openPdfTabs.length > 0) {
+                        closePdfTab(activePdfTabKey);
+                    } else if (!isEmbedSplitPane) {
+                        btnClose?.click();
+                    }
+                    return;
+                }
+
+                // Ctrl+Shift+T: 방금 닫은 PDF 탭 다시 열기 / 이전 세션 복원
+                if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 't') {
+                    e.preventDefault();
+                    if (!isEmbedSplitPane) {
+                        reopenLastClosedPdfTab();
+                    }
                 }
             });
 
             window.addEventListener('beforeunload', () => {
                 saveCurrentPdfReadingState();
                 saveSecondaryReadingState();
+                saveOpenSessionSnapshot();
             });
 
-            // 초기 URL/전역 변수로 열린 PDF를 Combobox에 등록
+            // 초기 URL/전역 변수로 열린 PDF를 Combobox에 등록 (없으면 빈 드롭 화면 표시)
             if (pdfPath) {
                 const initTab = upsertPdfTab(pdfPath, title);
                 if (initTab) {
                     activePdfTabKey = initTab.key;
                     renderPdfComboMenu();
+                    saveOpenSessionSnapshot();
                 }
+            } else if (!fileUrl && !storageId && !window.__PDF_BASE64__ && !isEmbedSplitPane) {
+                enterEmptyPdfState();
+            }
+
+            window.__enterEmptyPdfMode = () => {
+                if (openPdfTabs.length === 0) {
+                    enterEmptyPdfState();
+                }
+            };
+
+            // OS 파일 탐색기 / MHZipy에서 PDF 파일 드래그 앤 드롭 수신 (Tauri v2 Native DragDropEvent)
+            if (!isEmbedSplitPane) {
+                (async () => {
+                    try {
+                        const webviewWin = window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow?.();
+                        if (webviewWin && typeof webviewWin.onDragDropEvent === 'function') {
+                            await webviewWin.onDragDropEvent(async (event) => {
+                                const payload = event?.payload;
+                                if (!payload) return;
+                                if (payload.type === 'enter' || payload.type === 'over') {
+                                    if (openPdfTabs.length === 0) {
+                                        emptyDropCardEl?.classList.add('drag-over');
+                                    } else {
+                                        externalDropOverlayEl?.classList.add('active');
+                                    }
+                                } else if (payload.type === 'leave') {
+                                    emptyDropCardEl?.classList.remove('drag-over');
+                                    externalDropOverlayEl?.classList.remove('active');
+                                } else if (payload.type === 'drop') {
+                                    emptyDropCardEl?.classList.remove('drag-over');
+                                    externalDropOverlayEl?.classList.remove('active');
+                                    if (Array.isArray(payload.paths) && payload.paths.length > 0) {
+                                        await openPdfFilesFromPaths(payload.paths);
+                                    }
+                                }
+                            });
+                        }
+                    } catch (err) {
+                        console.warn('Failed to attach PDF viewer drag-drop listener:', err);
+                    }
+                })();
             }
 
             window.__loadPdfInPrewarmedWindow = (newPdfPath, newTitle) => {
@@ -6612,7 +7181,7 @@
             
             // Status bar에 File Path 표시
             if (statusPathTextEl) {
-                statusPathTextEl.textContent = fullPath || 'Unknown Source';
+                statusPathTextEl.textContent = fullPath || 'Drop PDF files here or click Open PDF';
             }
             if (statusPathBox && fullPath) {
                 statusPathBox.title = `Click to copy full path: ${fullPath}`;
@@ -6677,6 +7246,12 @@
             };
 
             updateMaxState();
+            if (!isEmbedSplitPane) {
+                try {
+                    const invoke = getTauriInvoke();
+                    if (invoke) invoke('set_window_icon_by_kind', { kind: 'pdf' }).catch(() => {});
+                } catch (_) {}
+            }
 
             try {
                 const win = getTauriWindow();
@@ -6712,9 +7287,21 @@
                         }
                     }
                     updateMaxState();
+            if (!isEmbedSplitPane) {
+                try {
+                    const invoke = getTauriInvoke();
+                    if (invoke) invoke('set_window_icon_by_kind', { kind: 'pdf' }).catch(() => {});
+                } catch (_) {}
+            }
                 } catch (err) {
                     getTauriWindow()?.toggleMaximize();
                     updateMaxState();
+            if (!isEmbedSplitPane) {
+                try {
+                    const invoke = getTauriInvoke();
+                    if (invoke) invoke('set_window_icon_by_kind', { kind: 'pdf' }).catch(() => {});
+                } catch (_) {}
+            }
                 }
             };
 
@@ -6723,6 +7310,9 @@
             if (btnClose) {
                 btnClose.onclick = async (e) => {
                     e.stopPropagation();
+                    saveCurrentPdfReadingState();
+                    saveSecondaryReadingState();
+                    saveOpenSessionSnapshot();
                     try {
                         const invoke = getTauriInvoke();
                         if (invoke) await invoke('close_window');

@@ -306,3 +306,99 @@ pub async fn get_file_icons(requests: Vec<IconRequest>) -> HashMap<String, Strin
     .await
     .unwrap_or_default()
 }
+
+// ============================================================================
+// MHZipy 전용 파일 형식 앱 아이콘 (별도 뷰어 윈도우용)
+// ============================================================================
+
+const ICON_PDF_PNG: &[u8] = include_bytes!("../icons/file-types/pdf.png");
+const ICON_MD_PNG: &[u8] = include_bytes!("../icons/file-types/md.png");
+const ICON_TXT_PNG: &[u8] = include_bytes!("../icons/file-types/txt.png");
+const ICON_IMAGE_PNG: &[u8] = include_bytes!("../icons/file-types/image.png");
+const ICON_VIDEO_PNG: &[u8] = include_bytes!("../icons/file-types/video.png");
+const ICON_AUDIO_PNG: &[u8] = include_bytes!("../icons/file-types/audio.png");
+const ICON_ZIP_PNG: &[u8] = include_bytes!("../icons/file-types/zip.png");
+const ICON_PS1_PNG: &[u8] = include_bytes!("../icons/file-types/ps1.png");
+
+fn decode_png_to_tauri_icon(png_bytes: &[u8]) -> Option<tauri::image::Image<'static>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for chunk in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    Some(tauri::image::Image::new_owned(rgba, info.width, info.height))
+}
+
+static WINDOW_ICON_CACHE: OnceLock<DashMap<String, (Vec<u8>, u32, u32)>> = OnceLock::new();
+
+pub fn get_window_icon_by_kind(kind: &str) -> Option<tauri::image::Image<'static>> {
+    let key = kind.trim().to_ascii_lowercase();
+    let cache = WINDOW_ICON_CACHE.get_or_init(DashMap::new);
+    if let Some(entry) = cache.get(&key) {
+        let (rgba, w, h) = entry.value();
+        return Some(tauri::image::Image::new_owned(rgba.clone(), *w, *h));
+    }
+
+    let raw: &[u8] = match key.as_str() {
+        "pdf" => ICON_PDF_PNG,
+        "md" | "markdown" => ICON_MD_PNG,
+        "txt" | "text" | "log" => ICON_TXT_PNG,
+        "image" | "img" => ICON_IMAGE_PNG,
+        "video" | "media" => ICON_VIDEO_PNG,
+        "audio" => ICON_AUDIO_PNG,
+        "zip" => ICON_ZIP_PNG,
+        "ps1" | "powershell" => ICON_PS1_PNG,
+        _ => return None,
+    };
+
+    let img = decode_png_to_tauri_icon(raw)?;
+    cache.insert(key, (img.rgba().to_vec(), img.width(), img.height()));
+    Some(img)
+}
+
+pub fn icon_kind_for_path(path: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "pdf" => Some("pdf"),
+        "md" | "markdown" | "mdown" | "mkdn" | "mdx" => Some("md"),
+        "txt" | "text" | "log" => Some("txt"),
+        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "ico" | "tiff" | "tif" | "gif" | "svg"
+        | "avif" | "jfif" => Some("image"),
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "flv" | "m4v" | "3gp" | "ts"
+        | "asf" | "rmvb" => Some("video"),
+        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" => Some("audio"),
+        "zip" => Some("zip"),
+        "ps1" => Some("ps1"),
+        _ => None,
+    }
+}
+
+pub fn apply_window_icon_by_kind(win: &tauri::WebviewWindow, kind: &str) {
+    if let Some(icon) = get_window_icon_by_kind(kind) {
+        let _ = win.set_icon(icon);
+    }
+}
+
+#[tauri::command]
+pub fn set_window_icon_by_kind(window: tauri::Window, kind: String) {
+    if let Some(icon) = get_window_icon_by_kind(&kind) {
+        let _ = window.set_icon(icon);
+    }
+}

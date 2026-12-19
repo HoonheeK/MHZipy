@@ -86,3 +86,49 @@ export const openMarkdownInWindow = async (
     });
   }
 };
+
+/**
+ * 빈 Markdown Editor 윈도우를 엽니다 (드래그 앤 드롭으로 파일 열기 또는 이전 세션 복원용).
+ */
+export const openEmptyMarkdownEditor = async (options?: { forceNewWindow?: boolean }) => {
+  const forceNewWindow = Boolean(options?.forceNewWindow);
+  try {
+    await invoke('open_empty_markdown_editor_window', { forceNewWindow });
+    return;
+  } catch (err) {
+    console.warn('invoke open_empty_markdown_editor_window fallback to WebviewWindow:', err);
+  }
+
+  try {
+    let posX: number | undefined;
+    let posY: number | undefined;
+    try {
+      const currentWin = getCurrentWindow();
+      const position = await currentWin.outerPosition();
+      posX = Math.max(0, position.x + 40);
+      posY = Math.max(0, position.y + 40);
+    } catch {}
+
+    const windowLabel = `md-editor-empty-${Date.now()}`;
+    const webview = new WebviewWindow(windowLabel, {
+      url: 'index.html?view=markdown-editor',
+      title: 'MHZipy Markdown Editor',
+      width: 1080,
+      height: 760,
+      minWidth: 600,
+      minHeight: 450,
+      decorations: false,
+      ...(posX !== undefined && posY !== undefined ? { x: posX, y: posY } : {}),
+    });
+
+    webview.once('tauri://error', (e) => {
+      console.error('Empty Markdown Editor window creation error:', e);
+    });
+  } catch (error) {
+    console.error('Failed to open empty Markdown Editor:', error);
+    await message(`Failed to open Markdown Editor: ${String(error)}`, {
+      title: 'Error',
+      kind: 'error',
+    });
+  }
+};

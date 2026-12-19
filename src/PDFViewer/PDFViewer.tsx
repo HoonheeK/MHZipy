@@ -174,3 +174,49 @@ export const openPdfInWindow = async (
     });
   }
 };
+
+/**
+ * 빈 PDF 뷰어 윈도우를 엽니다 (드래그 앤 드롭으로 PDF 열기 또는 이전 세션 복원용).
+ */
+export const openEmptyPdfViewer = async (options?: { forceNewWindow?: boolean }) => {
+  const forceNewWindow = Boolean(options?.forceNewWindow);
+  try {
+    await invoke('open_empty_pdf_viewer_window', { forceNewWindow });
+    return;
+  } catch (err) {
+    console.warn('invoke open_empty_pdf_viewer_window fallback to WebviewWindow:', err);
+  }
+
+  try {
+    let posX: number | undefined;
+    let posY: number | undefined;
+    try {
+      const currentWin = getCurrentWindow();
+      const position = await currentWin.outerPosition();
+      posX = position.x + 50;
+      posY = position.y + 50;
+    } catch {}
+
+    const windowLabel = `pdf-viewer-empty-${Date.now()}`;
+    const webview = new WebviewWindow(windowLabel, {
+      url: 'viewer.html',
+      title: 'PDF Viewer',
+      width: 1100,
+      height: 850,
+      minWidth: 500,
+      minHeight: 400,
+      decorations: false,
+      ...(posX !== undefined && posY !== undefined ? { x: posX, y: posY } : {}),
+    });
+
+    webview.once('tauri://error', (e) => {
+      console.error('Empty PDF Viewer window creation error:', e);
+    });
+  } catch (error) {
+    console.error('Failed to open empty PDF Viewer:', error);
+    await message(`Failed to open PDF Viewer: ${String(error)}`, {
+      title: 'Error',
+      kind: 'error',
+    });
+  }
+};

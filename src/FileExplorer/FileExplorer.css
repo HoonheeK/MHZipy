@@ -153,6 +153,70 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  transition: box-shadow 0.14s ease;
+}
+
+/* Keyboard Focus Indicators across all 4 Tab-ring panes */
+[data-mhz-tab-stop="qa-search"]:focus {
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35) !important;
+  background-color: rgba(15, 23, 42, 0.96) !important;
+}
+
+[data-mhz-tab-stop="qa-tree"] {
+  border-radius: 6px;
+  transition: box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+[data-mhz-tab-stop="qa-tree"]:focus {
+  outline: 2px solid #38bdf8;
+  outline-offset: -2px;
+  background-color: rgba(56, 189, 248, 0.04);
+}
+
+.quick-access-section:focus-within .quick-access-title {
+  color: #38bdf8;
+}
+
+.mhz-folder-tree-frame {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mhz-folder-tree-frame:focus-within::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid #38bdf8;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 999;
+}
+
+.mhz-folder-tree-section {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  position: relative;
+}
+
+.folder-tree-node:focus {
+  outline: 1.5px solid #38bdf8 !important;
+  outline-offset: -1.5px;
+  background-color: rgba(56, 189, 248, 0.22) !important;
+}
+
+.mhz-explorer__files:focus-within::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid #38bdf8;
+  pointer-events: none;
+  z-index: 999;
 }
 
 /* Table Header */
@@ -260,8 +324,9 @@
   border-bottom: none;
 }
 
-.context-menu-item:hover:not(.disabled) {
-  background-color: rgba(56, 189, 248, 0.16);
+.context-menu-item:hover:not(.disabled),
+.context-menu-item.keyboard-active:not(.disabled) {
+  background-color: rgba(56, 189, 248, 0.22);
   color: #ffffff;
 }
 
@@ -274,8 +339,9 @@
   color: #f87171;
 }
 
-.context-menu-item.delete:hover:not(.disabled) {
-  background-color: rgba(239, 68, 68, 0.2);
+.context-menu-item.delete:hover:not(.disabled),
+.context-menu-item.delete.keyboard-active:not(.disabled) {
+  background-color: rgba(239, 68, 68, 0.24);
   color: #ffffff;
 }
 

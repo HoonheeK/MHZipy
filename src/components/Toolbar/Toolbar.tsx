@@ -8,7 +8,6 @@ import {
   Search,
   Package,
   PackageOpen,
-  FolderPlus,
   FilePlus,
   Copy,
   Settings,
@@ -20,11 +19,13 @@ import {
   Square,
   HardDrive,
   Terminal,
+  FileText,
   ExternalLink,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import logoImg from '../../assets/logo.png';
+import { MHZIPY_FILE_ICONS } from '../../assets/file-icons';
 import { useTranslation } from 'react-i18next';
 import './Toolbar.css';
 
@@ -63,6 +64,8 @@ export interface ToolbarProps {
   onNewFolder: () => void;
   onNewMdFile: () => void;
   onOpenPowerShellManager?: () => void;
+  onOpenPdfViewer?: (forceNewWindow?: boolean) => void;
+  onOpenMarkdownEditor?: (forceNewWindow?: boolean) => void;
 
   // View Switcher
   currentView: 'folder' | 'search';
@@ -108,12 +111,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onNewFolder,
   onNewMdFile,
   onOpenPowerShellManager,
+  onOpenPdfViewer,
+  onOpenMarkdownEditor,
   currentView,
   onToggleView,
 }) => {
   const { t } = useTranslation();
   const [isBrandMenuOpen, setIsBrandMenuOpen] = useState(false);
   const brandMenuRef = useRef<HTMLDivElement>(null);
+  const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
+  const createMenuRef = useRef<HTMLDivElement>(null);
+  const [isAddressHovered, setIsAddressHovered] = useState(false);
 
   // History Dropdown State (Long-press / Right-click on Back/Forward buttons)
   const [activeHistoryMenu, setActiveHistoryMenu] = useState<'back' | 'forward' | null>(null);
@@ -124,6 +132,36 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
   const [addressInput, setAddressInput] = useState(currentPath);
   const [localSearch, setLocalSearch] = useState(searchQuery);
+
+  // Close Create dropdown on outside click or Escape key
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (createMenuRef.current && !createMenuRef.current.contains(e.target as Node)) {
+        setIsCreateMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsCreateMenuOpen(false);
+      }
+    };
+    if (isCreateMenuOpen) {
+      document.addEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleKeyDown);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isCreateMenuOpen]);
+
+  const dispatchCreateAction = (action: string) => {
+    setIsCreateMenuOpen(false);
+    window.dispatchEvent(new CustomEvent('mhz-file-action', { detail: { action } }));
+  };
+
+  const canCreateInCurrentLocation =
+    currentView === 'folder' && Boolean(currentPath && currentPath !== 'My PC' && currentPath.length >= 3);
 
   // Close history menu on outside click or Escape key
   useEffect(() => {
@@ -627,7 +665,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       {/* 2. Center Group: Address Bar & In-Folder Filter */}
       {currentView === 'folder' && (
         <div className="tb-path-search-group">
-          <div className="tb-address-bar" title={t('toolbar.currentLocation', 'Current Location (Press Enter to go)')}>
+          <div
+            className="tb-address-bar"
+            onMouseEnter={() => setIsAddressHovered(true)}
+            onMouseLeave={() => setIsAddressHovered(false)}
+          >
             <Folder size={15} color="#38bdf8" style={{ flexShrink: 0 }} />
             <input
               type="text"
@@ -638,6 +680,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               placeholder={t('toolbar.enterPath', 'Enter directory path...')}
               spellCheck={false}
             />
+            {isAddressHovered && (currentPath || addressInput) && (
+              <div className="tb-address-tooltip">
+                {currentPath || addressInput}
+              </div>
+            )}
             {onOpenCurrentInNewWindow && (
               <button
                 type="button"
@@ -705,27 +752,103 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <span className="tb-btn-text">{t('fileList.extract', 'Extract')}</span>
         </button>
 
-        {/* New Folder */}
-        <button
-          type="button"
-          className="tb-btn"
-          onClick={onNewFolder}
-          title={`${t('contextMenu.createFolder', 'New Folder')} (Ctrl+Shift+N)`}
-        >
-          <FolderPlus size={15} />
-          <span className="tb-btn-text">{t('contextMenu.createFolder', 'New Folder')}</span>
-        </button>
+        {/* Unified Create Dropdown (Folder / Text / Markdown / Office / Shortcut) */}
+        <div className="tb-create-wrapper" ref={createMenuRef}>
+          <button
+            type="button"
+            className={`tb-btn ${isCreateMenuOpen ? 'active' : ''}`}
+            onClick={() => setIsCreateMenuOpen((prev) => !prev)}
+            disabled={!canCreateInCurrentLocation}
+            title={t('contextMenu.create', 'Create')}
+          >
+            <FilePlus size={15} />
+            <span className="tb-btn-text">{t('contextMenu.create', 'Create')}</span>
+            <ChevronDown size={12} style={{ opacity: 0.75 }} />
+          </button>
 
-        {/* New MD File */}
-        <button
-          type="button"
-          className="tb-btn"
-          onClick={onNewMdFile}
-          title={`${t('contextMenu.createMarkdownFile', 'New MD File')} (Ctrl+Shift+M)`}
-        >
-          <FilePlus size={15} />
-          <span className="tb-btn-text">{t('contextMenu.createMarkdownFile', 'New MD File')}</span>
-        </button>
+          {isCreateMenuOpen && canCreateInCurrentLocation && (
+            <div className="brand-dropdown-menu tb-create-dropdown">
+              <button
+                type="button"
+                className="brand-menu-item"
+                onClick={() => {
+                  setIsCreateMenuOpen(false);
+                  onNewFolder();
+                }}
+              >
+                <span>📁</span>
+                <span className="menu-text">{t('contextMenu.createSubFolder', 'Folder')}</span>
+                <span className="menu-shortcut">Ctrl+Shift+N</span>
+              </button>
+
+              <button
+                type="button"
+                className="brand-menu-item"
+                onClick={() => dispatchCreateAction('new-txt-file')}
+              >
+                <span>📄</span>
+                <span className="menu-text">{t('contextMenu.createSubText', 'Text (.txt)')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="brand-menu-item"
+                onClick={() => {
+                  setIsCreateMenuOpen(false);
+                  onNewMdFile();
+                }}
+              >
+                <span>📝</span>
+                <span className="menu-text">{t('contextMenu.createSubMarkdown', 'Markdown (.md)')}</span>
+                <span className="menu-shortcut">Ctrl+Shift+M</span>
+              </button>
+
+              <div className="brand-menu-divider" />
+
+              <button
+                type="button"
+                className="brand-menu-item"
+                onClick={() => dispatchCreateAction('new-docx-file')}
+              >
+                <span>📘</span>
+                <span className="menu-text">{t('contextMenu.createSubWord', 'Word Document (.docx)')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="brand-menu-item"
+                onClick={() => dispatchCreateAction('new-xlsx-file')}
+              >
+                <span>📗</span>
+                <span className="menu-text">{t('contextMenu.createSubExcel', 'Excel Workbook (.xlsx)')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="brand-menu-item"
+                onClick={() => dispatchCreateAction('new-pptx-file')}
+              >
+                <span>📙</span>
+                <span className="menu-text">{t('contextMenu.createSubPowerPoint', 'PowerPoint (.pptx)')}</span>
+              </button>
+
+              <div className="brand-menu-divider" />
+
+              <button
+                type="button"
+                className={`brand-menu-item ${!hasSelectedFiles ? 'disabled' : ''}`}
+                disabled={!hasSelectedFiles}
+                onClick={() => {
+                  if (hasSelectedFiles) dispatchCreateAction('new-shortcut');
+                }}
+                title={hasSelectedFiles ? undefined : 'Select a file or folder to create a shortcut'}
+              >
+                <span>🔗</span>
+                <span className="menu-text">{t('contextMenu.createSubShortcut', 'Shortcut (.lnk)')}</span>
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Command Studio (PowerShell & External App Manager) */}
         {onOpenPowerShellManager && (
@@ -737,6 +860,36 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           >
             <Terminal size={15} color="#38bdf8" />
             <span className="tb-btn-text">Cmd Studio</span>
+          </button>
+        )}
+
+        {/* Empty PDF Viewer (Drop PDFs or Restore Previous Session) */}
+        {onOpenPdfViewer && (
+          <button
+            type="button"
+            className="tb-btn"
+            onClick={(e) => onOpenPdfViewer(e.shiftKey)}
+            title="Open PDF Viewer (Drag & Drop PDFs or Restore Session / Shift+Click for New Window)"
+          >
+            <FileText size={15} color="#f87171" />
+            <span className="tb-btn-text">PDF Viewer</span>
+          </button>
+        )}
+
+        {/* Empty Markdown Editor (Drop MD/TXT or Restore Previous Session) */}
+        {onOpenMarkdownEditor && (
+          <button
+            type="button"
+            className="tb-btn"
+            onClick={(e) => onOpenMarkdownEditor(e.shiftKey)}
+            title="Open Markdown Editor (Drag & Drop MD/TXT or Restore Session / Shift+Click for New Window)"
+          >
+            <img
+              src={MHZIPY_FILE_ICONS.md}
+              alt=""
+              style={{ width: 16, height: 16, objectFit: 'contain', display: 'block', flexShrink: 0 }}
+            />
+            <span className="tb-btn-text">MD Editor</span>
           </button>
         )}
       </div>

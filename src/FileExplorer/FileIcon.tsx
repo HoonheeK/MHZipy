@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { getMhzipyFileIconSrc } from '../assets/file-icons';
 
 // 전역 캐시
 const iconCache = new Map<string, string>();
@@ -74,14 +75,15 @@ export const FileIcon: React.FC<FileIconProps> = React.memo(({
 }) => {
   const ext = !isDirectory && name.includes('.') ? name.split('.').pop() || '' : '';
   const extLower = ext.toLowerCase();
+  const customIconSrc = !isDirectory ? getMhzipyFileIconSrc(extLower) : null;
   const isSpecial = !isDirectory && (extLower === 'exe' || extLower === 'lnk' || extLower === 'ico');
   const cacheKey = isDirectory ? '__dir__' : (isSpecial && path ? `file:${path.toLowerCase()}` : `ext:${extLower}`);
 
-  const cachedIcon = iconCache.get(cacheKey) || null;
+  const cachedIcon = customIconSrc || iconCache.get(cacheKey) || null;
   const [iconSrc, setIconSrc] = useState<string | null>(cachedIcon);
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || customIconSrc) return;
     const hit = iconCache.get(cacheKey);
     if (hit) {
       setIconSrc((prev) => (prev === hit ? prev : hit));
@@ -94,7 +96,7 @@ export const FileIcon: React.FC<FileIconProps> = React.memo(({
     return () => {
       mounted = false;
     };
-  }, [cacheKey, path, ext, isDirectory, isLoading]);
+  }, [cacheKey, path, ext, isDirectory, isLoading, customIconSrc]);
 
   if (isLoading) {
     return <span style={{ marginRight: '8px', ...style }}>⏳</span>;

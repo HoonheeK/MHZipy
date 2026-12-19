@@ -6,14 +6,33 @@ const App = lazy(() => import("./App"));
 const MarkdownEditorHost = lazy(() => import("./MarkdownEditor/MarkdownEditorHost"));
 const ImageViewer = lazy(() => import("./ImageViewer/ImageViewer"));
 const VideoPlayer = lazy(() => import("./VideoPlayer/VideoPlayer"));
+const ZipViewer = lazy(() => import("./ZipViewer/ZipViewer"));
+const PropertiesWindow = lazy(() => import("./PropertiesDialog/PropertiesWindow"));
 const PowerShellManager = lazy(() => import("./PowerShellManager/PowerShellManager"));
+const PreferenceWindow = lazy(() => import("./Menu/PreferenceWindow"));
 
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || (window as any).__INITIAL_VIEW__;
 const isMarkdownEditor = view === 'markdown-editor';
 const isImageViewer = view === 'image-viewer';
 const isVideoPlayer = view === 'video-player';
+const isZipViewer = view === 'zip-viewer';
+const isPropertiesWindow = view === 'properties';
 const isPowerShellManager = view === 'powershell-manager';
+const isPreferencesWindow = view === 'preferences';
+const propertiesPaths: string[] = (() => {
+  if (Array.isArray((window as any).__INITIAL_PROPERTIES_PATHS__)) {
+    return (window as any).__INITIAL_PROPERTIES_PATHS__;
+  }
+  const raw = params.get('paths');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+})();
 const filePath = params.get('filePath') || (window as any).__INITIAL_FILE_PATH__ || '';
 const workingDir = params.get('workingDir') || (window as any).__INITIAL_WORKING_DIR__ || '';
 const scriptFilePath = params.get('scriptFilePath') || (window as any).__INITIAL_SCRIPT_FILE_PATH__ || '';
@@ -30,6 +49,10 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         <ImageViewer initialFilePath={filePath} />
       ) : isVideoPlayer ? (
         <VideoPlayer initialFilePath={filePath} />
+      ) : isZipViewer ? (
+        <ZipViewer initialFilePath={filePath} />
+      ) : isPropertiesWindow ? (
+        <PropertiesWindow initialPaths={propertiesPaths} />
       ) : isPowerShellManager ? (
         <PowerShellManager
           initialWorkingDir={workingDir}
@@ -38,6 +61,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           runnerMode={runnerMode}
           runId={runId}
         />
+      ) : isPreferencesWindow ? (
+        <PreferenceWindow />
       ) : (
         <App />
       )}

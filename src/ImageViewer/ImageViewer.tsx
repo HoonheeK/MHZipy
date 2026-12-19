@@ -48,8 +48,9 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ initialFilePath }) => 
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // 창 최대화 및 전체화면 상태 감지
+  // 창 최대화 및 전체화면 상태 감지 + 전용 이미지 뷰어 앱 아이콘 적용
   useEffect(() => {
+    invoke('set_window_icon_by_kind', { kind: 'image' }).catch(() => {});
     const checkWindowState = async () => {
       try {
         const isMax = await invoke<boolean>('is_window_maximized');

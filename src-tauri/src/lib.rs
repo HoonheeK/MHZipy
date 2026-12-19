@@ -22,6 +22,7 @@ mod icon;
 mod native_dnd;
 mod onedrive_menu;
 mod marhhub_bridge;
+mod file_create;
 
 #[derive(serde::Serialize)]
 struct ZipEntry {
@@ -29,6 +30,8 @@ struct ZipEntry {
     #[serde(rename = "isDir")]
     is_dir: bool,
     size: u64,
+    #[serde(rename = "compressedSize")]
+    compressed_size: u64,
     #[serde(rename = "isEncrypted")]
     is_encrypted: bool,
 }
@@ -619,47 +622,26 @@ async fn list_zip_contents(zip_path: String, password: Option<String>) -> Result
         .map_err(|e| e.to_string())?
 }
 
-fn list_zip_contents_sync(zip_path: String, password: Option<String>) -> Result<Vec<ZipEntry>, String> {
+fn list_zip_contents_sync(zip_path: String, _password: Option<String>) -> Result<Vec<ZipEntry>, String> {
     let file = File::open(&zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
 
-    // 파일 이름 목록을 미리 수집 (암호 문제로 by_index 실패 시 사용)
-    let names: Vec<String> = archive.file_names().map(|s| s.to_string()).collect();
-
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
-        let file_result = if let Some(ref p) = password {
-            archive.by_index_decrypt(i, p.as_bytes())
-        } else {
-            archive.by_index(i)
-        };
-
-        match file_result {
+        // by_index_raw는 복호화 없이 Central Directory 헤더에서 원본 크기(size)와 압축 크기(compressed_size)를
+        // 정확히 읽어오므로 암호화된 ZIP 파일에서도 모든 파일의 용량이 정상 표시됩니다.
+        match archive.by_index_raw(i) {
             Ok(file) => {
                 entries.push(ZipEntry {
                     name: file.name().to_string(),
                     is_dir: file.is_dir(),
                     size: file.size(),
+                    compressed_size: file.compressed_size(),
                     is_encrypted: file.encrypted(),
                 });
             }
             Err(e) => {
-                let err_str = e.to_string();
-                // 암호가 필요하거나 잘못된 경우, 파일 이름만이라도 표시
-                if err_str.contains("Password required") || err_str.contains("Invalid password") {
-                    let name = names
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| format!("Unknown_{}", i));
-                    entries.push(ZipEntry {
-                        name: name.clone(),
-                        is_dir: name.ends_with('/'),
-                        size: 0, // 암호 없이는 크기를 정확히 알 수 없는 경우가 있음
-                        is_encrypted: true,
-                    });
-                } else {
-                    return Err(err_str);
-                }
+                return Err(e.to_string());
             }
         }
     }
@@ -2469,7 +2451,7 @@ fn prewarm_pdf_viewer_with_delay(app: AppHandle, delay_ms: u64) {
         let count = PDF_VIEWER_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let window_label = format!("pdf-viewer-{}", count);
 
-        if tauri::WebviewWindowBuilder::new(
+        if let Ok(win) = tauri::WebviewWindowBuilder::new(
             &app,
             &window_label,
             tauri::WebviewUrl::App(std::path::PathBuf::from("viewer.html")),
@@ -2480,8 +2462,8 @@ fn prewarm_pdf_viewer_with_delay(app: AppHandle, delay_ms: u64) {
         .decorations(false)
         .visible(false)
         .build()
-        .is_ok()
         {
+            icon::apply_window_icon_by_kind(&win, "pdf");
             if let Ok(mut guard) = standby_pdf_window_slot().lock() {
                 *guard = Some(window_label);
             }
@@ -2993,6 +2975,7 @@ fn open_pdf_viewer_ex(
                         *active = Some(window_label);
                     }
                 }
+                icon::apply_window_icon_by_kind(&win, "pdf");
                 focus_webview_window(&win);
                 println!("PDF viewer opened: {}", clean_path);
                 // 이후 PDF 실행을 빠르게 하기 위해 대기 윈도우 예열
@@ -3012,6 +2995,104 @@ fn open_pdf_viewer_window(
     force_new_window: Option<bool>,
 ) {
     open_pdf_viewer_ex(&app, &pdf_path, title.as_deref(), force_new_window.unwrap_or(false));
+}
+
+/// 빈 PDF 뷰어 윈도우를 띄웁니다 (파일 드래그 앤 드롭 또는 이전 세션 복원용).
+/// force_new_window가 false이고 이미 열린 PDF 뷰어 창이 있으면 해당 창을 활성화합니다.
+#[tauri::command]
+fn open_empty_pdf_viewer_window(app: AppHandle, force_new_window: Option<bool>) {
+    let force_new = force_new_window.unwrap_or(false);
+
+    let standby_label = standby_pdf_window_slot()
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+
+    if !force_new {
+        if let Ok(active_guard) = active_pdf_window_slot().lock() {
+            if let Some(ref lbl) = *active_guard {
+                if standby_label.as_deref() != Some(lbl.as_str()) {
+                    if let Some(win) = app.get_webview_window(lbl) {
+                        focus_webview_window(&win);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    // 예열된(Pre-warmed) 대기 윈도우가 있으면 즉시 표시
+    let standby_win = standby_pdf_window_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .and_then(|label| app.get_webview_window(&label).map(|w| (label, w)));
+
+    if let Some((label, win)) = standby_win {
+        if !force_new {
+            if let Ok(mut active) = active_pdf_window_slot().lock() {
+                *active = Some(label);
+            }
+        } else if let Ok(mut active) = active_pdf_window_slot().lock() {
+            if active.is_none() {
+                *active = Some(label);
+            }
+        }
+        let _ = win.set_title("PDF Viewer");
+        focus_webview_window(&win);
+        let _ = win.eval("if (typeof window.__enterEmptyPdfMode === 'function') { window.__enterEmptyPdfMode(); }");
+        prewarm_pdf_viewer(app.clone());
+        return;
+    }
+
+    // 대기 윈도우가 아직 없으면 새 빈 뷰어 윈도우 생성
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let count = PDF_VIEWER_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let window_label = format!("pdf-viewer-{}", count);
+
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &window_label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from("viewer.html")),
+        )
+        .title("PDF Viewer")
+        .inner_size(1100.0, 850.0)
+        .min_inner_size(500.0, 400.0)
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                if !force_new {
+                    if let Ok(mut active) = active_pdf_window_slot().lock() {
+                        *active = Some(window_label);
+                    }
+                } else if let Ok(mut active) = active_pdf_window_slot().lock() {
+                    if active.is_none() {
+                        *active = Some(window_label);
+                    }
+                }
+                icon::apply_window_icon_by_kind(&win, "pdf");
+                focus_webview_window(&win);
+                prewarm_pdf_viewer(app_clone);
+            }
+            Err(e) => eprintln!("Failed to open empty PDF viewer: {}", e),
+        }
+    });
+}
+
+/// PDF 뷰어 내에서 단일 탭만 닫았을 때 open_pdf_windows_map에서 해당 경로 매핑을 정리합니다.
+#[tauri::command]
+fn unregister_pdf_tab_path(window: Window, pdf_path: String) {
+    let norm_key = normalize_pdf_key(&pdf_path);
+    let label = window.label();
+    if let Ok(mut map) = open_pdf_windows_map().lock() {
+        if map.get(&norm_key).map(|v| v.as_str()) == Some(label) {
+            map.remove(&norm_key);
+        }
+    }
 }
 
 fn sanitize_window_label(s: &str) -> String {
@@ -3120,6 +3201,8 @@ fn open_markdown_viewer_ex(
                 *active = Some(label.clone());
             }
             let _ = win.set_title(&format!("{} - MHZipy Markdown Editor", title));
+            let md_icon_kind = icon::icon_kind_for_path(&clean_path).unwrap_or("md");
+            icon::apply_window_icon_by_kind(&win, md_icon_kind);
             focus_webview_window(&win);
             let _ = app.emit_to(
                 &label,
@@ -3173,6 +3256,8 @@ fn open_markdown_viewer_ex(
                         *active = Some(window_label);
                     }
                 }
+                let md_icon_kind = icon::icon_kind_for_path(&clean_path).unwrap_or("md");
+                icon::apply_window_icon_by_kind(&win, md_icon_kind);
                 focus_webview_window(&win);
                 println!("Markdown editor opened: {}", clean_path);
             }
@@ -3189,6 +3274,72 @@ fn open_markdown_editor_window(
     force_new_window: Option<bool>,
 ) {
     open_markdown_viewer_ex(&app, &file_path, title.as_deref(), force_new_window.unwrap_or(false));
+}
+
+/// 빈 Markdown Editor 윈도우를 띄웁니다 (파일 드래그 앤 드롭 또는 이전 세션 복원용).
+#[tauri::command]
+fn open_empty_markdown_editor_window(app: AppHandle, force_new_window: Option<bool>) {
+    let force_new = force_new_window.unwrap_or(false);
+
+    if !force_new {
+        if let Ok(active_guard) = active_md_window_slot().lock() {
+            if let Some(ref lbl) = *active_guard {
+                if let Some(win) = app.get_webview_window(lbl) {
+                    focus_webview_window(&win);
+                    return;
+                }
+            }
+        }
+    }
+
+    let count = MD_EDITOR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let window_label = format!("md-editor-{}", count);
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let init_script = "window.__INITIAL_VIEW__ = 'markdown-editor'; window.__INITIAL_FILE_PATH__ = ''; window.__INITIAL_TITLE__ = 'Markdown Editor';";
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &window_label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from("index.html?view=markdown-editor")),
+        )
+        .initialization_script(init_script)
+        .title("MHZipy Markdown Editor")
+        .inner_size(1080.0, 760.0)
+        .min_inner_size(600.0, 400.0)
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                if !force_new {
+                    if let Ok(mut active) = active_md_window_slot().lock() {
+                        *active = Some(window_label);
+                    }
+                } else if let Ok(mut active) = active_md_window_slot().lock() {
+                    if active.is_none() {
+                        *active = Some(window_label);
+                    }
+                }
+                icon::apply_window_icon_by_kind(&win, "md");
+                focus_webview_window(&win);
+            }
+            Err(e) => eprintln!("Failed to open empty Markdown Editor window: {}", e),
+        }
+    });
+}
+
+/// Markdown Editor 내에서 단일 탭만 닫았을 때 open_md_windows_map에서 해당 경로 매핑을 정리합니다.
+#[tauri::command]
+fn unregister_md_tab_path(window: Window, file_path: String) {
+    let norm_key = normalize_pdf_key(&file_path);
+    let label = window.label();
+    if let Ok(mut map) = open_md_windows_map().lock() {
+        if map.get(&norm_key).map(|v| v.as_str()) == Some(label) {
+            map.remove(&norm_key);
+        }
+    }
 }
 
 fn open_image_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>) {
@@ -3239,6 +3390,7 @@ fn open_image_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>)
         .build()
         {
             Ok(win) => {
+                icon::apply_window_icon_by_kind(&win, "image");
                 focus_webview_window(&win);
                 println!("Image viewer opened: {}", clean_path);
             }
@@ -3295,10 +3447,492 @@ fn open_video_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>)
         .build()
         {
             Ok(win) => {
+                let media_icon_kind = icon::icon_kind_for_path(&clean_path).unwrap_or("video");
+                icon::apply_window_icon_by_kind(&win, media_icon_kind);
                 focus_webview_window(&win);
                 println!("Video player opened: {}", clean_path);
             }
             Err(e) => eprintln!("Failed to open Video Player window: {}", e),
+        }
+    });
+}
+
+fn open_zip_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>) {
+    let clean_path = file_path.trim().trim_matches('"').to_string();
+    if clean_path.is_empty() {
+        return;
+    }
+    let title = match file_title {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => Path::new(&clean_path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let window_label = format!("zip-viewer-{}", sanitize_window_label(&clean_path));
+
+    if let Some(existing_win) = app.get_webview_window(&window_label) {
+        icon::apply_window_icon_by_kind(&existing_win, "zip");
+        focus_webview_window(&existing_win);
+        return;
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let escaped_path = clean_path.replace('\\', "\\\\").replace('\'', "\\'");
+        let escaped_title = title.replace('\\', "\\\\").replace('\'', "\\'");
+        let init_script = format!(
+            "window.__INITIAL_VIEW__ = 'zip-viewer'; window.__INITIAL_FILE_PATH__ = '{}'; window.__INITIAL_TITLE__ = '{}';",
+            escaped_path, escaped_title
+        );
+        let query = format!(
+            "index.html?view=zip-viewer&filePath={}&title={}",
+            urlencoding::encode(&clean_path),
+            urlencoding::encode(&title)
+        );
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &window_label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
+        )
+        .initialization_script(&init_script)
+        .title(format!("{} - MHZipy ZIP Viewer", title))
+        .inner_size(760.0, 580.0)
+        .min_inner_size(520.0, 380.0)
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                icon::apply_window_icon_by_kind(&win, "zip");
+                focus_webview_window(&win);
+                println!("ZIP viewer opened: {}", clean_path);
+            }
+            Err(e) => eprintln!("Failed to open ZIP Viewer window: {}", e),
+        }
+    });
+}
+
+#[tauri::command]
+fn open_zip_viewer_window(app: AppHandle, zip_path: String, title: Option<String>) {
+    open_zip_viewer(&app, &zip_path, title.as_deref());
+}
+
+#[derive(serde::Serialize)]
+struct BasicPropertiesInfo {
+    #[serde(rename = "isMulti")]
+    is_multi: bool,
+    name: String,
+    #[serde(rename = "isDir")]
+    is_dir: bool,
+    #[serde(rename = "itemType")]
+    item_type: String,
+    location: String,
+    #[serde(rename = "fullPath")]
+    full_path: String,
+    size: u64,
+    #[serde(rename = "needsSizeCalc")]
+    needs_size_calc: bool,
+    #[serde(rename = "createdMs")]
+    created_ms: Option<u64>,
+    #[serde(rename = "modifiedMs")]
+    modified_ms: Option<u64>,
+    #[serde(rename = "accessedMs")]
+    accessed_ms: Option<u64>,
+    readonly: bool,
+    hidden: bool,
+    #[serde(rename = "itemCount")]
+    item_count: usize,
+}
+
+#[derive(serde::Serialize)]
+struct PathsSizeSummary {
+    #[serde(rename = "totalSize")]
+    total_size: u64,
+    #[serde(rename = "fileCount")]
+    file_count: u64,
+    #[serde(rename = "folderCount")]
+    folder_count: u64,
+}
+
+fn system_time_to_ms(t: std::io::Result<std::time::SystemTime>) -> Option<u64> {
+    t.ok()
+        .and_then(|st| st.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+}
+
+#[tauri::command]
+async fn get_basic_properties(paths: Vec<String>) -> Result<BasicPropertiesInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let valid_paths: Vec<String> = paths
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if valid_paths.is_empty() {
+            return Err("No path provided.".to_string());
+        }
+
+        if valid_paths.len() == 1 {
+            let full_path = valid_paths[0].clone();
+            let p = Path::new(&full_path);
+            let meta = std::fs::metadata(p).map_err(|e| format!("Failed to read metadata: {}", e))?;
+            let is_dir = meta.is_dir();
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| full_path.clone());
+            let location = p
+                .parent()
+                .map(|par| par.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let item_type = if is_dir {
+                "File folder".to_string()
+            } else {
+                match p.extension().and_then(|e| e.to_str()) {
+                    Some(ext) if !ext.is_empty() => format!("{} File", ext.to_ascii_uppercase()),
+                    _ => "File".to_string(),
+                }
+            };
+
+            #[cfg(target_os = "windows")]
+            let hidden = {
+                use std::os::windows::fs::MetadataExt;
+                (meta.file_attributes() & 0x2) != 0
+            };
+            #[cfg(not(target_os = "windows"))]
+            let hidden = name.starts_with('.');
+
+            return Ok(BasicPropertiesInfo {
+                is_multi: false,
+                name,
+                is_dir,
+                item_type,
+                location,
+                full_path,
+                size: if is_dir { 0 } else { meta.len() },
+                needs_size_calc: is_dir,
+                created_ms: system_time_to_ms(meta.created()),
+                modified_ms: system_time_to_ms(meta.modified()),
+                accessed_ms: system_time_to_ms(meta.accessed()),
+                readonly: meta.permissions().readonly(),
+                hidden,
+                item_count: 1,
+            });
+        }
+
+        // Multiple items selected
+        let first = Path::new(&valid_paths[0]);
+        let location = first
+            .parent()
+            .map(|par| par.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        Ok(BasicPropertiesInfo {
+            is_multi: true,
+            name: format!("{} items", valid_paths.len()),
+            is_dir: false,
+            item_type: "Multiple items".to_string(),
+            location,
+            full_path: valid_paths[0].clone(),
+            size: 0,
+            needs_size_calc: true,
+            created_ms: None,
+            modified_ms: None,
+            accessed_ms: None,
+            readonly: false,
+            hidden: false,
+            item_count: valid_paths.len(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn calculate_paths_size(paths: Vec<String>) -> Result<PathsSizeSummary, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut total_size: u64 = 0;
+        let mut file_count: u64 = 0;
+        let mut folder_count: u64 = 0;
+        let single_root_dir = paths.len() == 1 && Path::new(&paths[0]).is_dir();
+
+        for raw in paths {
+            let p = Path::new(raw.trim());
+            if !p.exists() {
+                continue;
+            }
+            if p.is_file() {
+                file_count += 1;
+                if let Ok(m) = std::fs::metadata(p) {
+                    total_size = total_size.saturating_add(m.len());
+                }
+            } else if p.is_dir() {
+                for (idx, entry) in WalkDir::new(p).into_iter().filter_map(|e| e.ok()).enumerate() {
+                    if idx == 0 && single_root_dir {
+                        continue; // Exclude the root folder itself from subfolder count
+                    }
+                    if let Ok(m) = entry.metadata() {
+                        if m.is_file() {
+                            file_count += 1;
+                            total_size = total_size.saturating_add(m.len());
+                        } else if m.is_dir() {
+                            folder_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(PathsSizeSummary {
+            total_size,
+            file_count,
+            folder_count,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+struct FolderTreeResult {
+    text: String,
+    #[serde(rename = "folderCount")]
+    folder_count: usize,
+    #[serde(rename = "fileCount")]
+    file_count: usize,
+    truncated: bool,
+}
+
+#[tauri::command]
+async fn get_folder_tree_text(
+    path: String,
+    include_files: Option<bool>,
+    max_entries: Option<usize>,
+) -> Result<FolderTreeResult, String> {
+    let show_files = include_files.unwrap_or(true);
+    let limit = max_entries.unwrap_or(20000).clamp(100, 100000);
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(&path);
+        if !root.is_dir() {
+            return Err("Selected path is not a folder.".to_string());
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        lines.push(path.clone());
+        let mut folder_count: usize = 0;
+        let mut file_count: usize = 0;
+        let mut truncated = false;
+
+        fn walk(
+            dir: &Path,
+            prefix: &str,
+            show_files: bool,
+            limit: usize,
+            lines: &mut Vec<String>,
+            folder_count: &mut usize,
+            file_count: &mut usize,
+            truncated: &mut bool,
+        ) {
+            if *truncated {
+                return;
+            }
+            let Ok(read_dir) = fs::read_dir(dir) else {
+                return;
+            };
+            let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+            let mut files: Vec<String> = Vec::new();
+
+            for entry in read_dir.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() && !ft.is_symlink() {
+                    dirs.push((name, entry.path()));
+                } else if show_files {
+                    files.push(name);
+                }
+            }
+
+            dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+            files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+
+            let total = dirs.len() + files.len();
+            let mut idx = 0;
+
+            for (name, sub_path) in dirs {
+                if *folder_count + *file_count >= limit {
+                    *truncated = true;
+                    return;
+                }
+                idx += 1;
+                *folder_count += 1;
+                let is_last = idx == total;
+                let connector = if is_last { "└── " } else { "├── " };
+                lines.push(format!("{}{}{}", prefix, connector, name));
+                let child_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
+                walk(
+                    &sub_path,
+                    &child_prefix,
+                    show_files,
+                    limit,
+                    lines,
+                    folder_count,
+                    file_count,
+                    truncated,
+                );
+                if *truncated {
+                    return;
+                }
+            }
+
+            for name in files {
+                if *folder_count + *file_count >= limit {
+                    *truncated = true;
+                    return;
+                }
+                idx += 1;
+                *file_count += 1;
+                let is_last = idx == total;
+                let connector = if is_last { "└── " } else { "├── " };
+                lines.push(format!("{}{}{}", prefix, connector, name));
+            }
+        }
+
+        walk(
+            &root,
+            "",
+            show_files,
+            limit,
+            &mut lines,
+            &mut folder_count,
+            &mut file_count,
+            &mut truncated,
+        );
+
+        if truncated {
+            lines.push(format!("... (truncated at {} entries)", limit));
+        }
+
+        Ok(FolderTreeResult {
+            text: lines.join("\n"),
+            folder_count,
+            file_count,
+            truncated,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_properties_window(app: AppHandle, paths: Vec<String>, title: Option<String>) {
+    let clean_paths: Vec<String> = paths
+        .into_iter()
+        .map(|p| p.trim().trim_matches('"').to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if clean_paths.is_empty() {
+        return;
+    }
+
+    let display_title = match title {
+        Some(t) if !t.is_empty() => t,
+        _ if clean_paths.len() == 1 => Path::new(&clean_paths[0])
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| clean_paths[0].clone()),
+        _ => format!("{} items", clean_paths.len()),
+    };
+
+    let key_source = if clean_paths.len() == 1 {
+        clean_paths[0].clone()
+    } else {
+        format!("multi-{}", clean_paths.len())
+    };
+    let window_label = format!("properties-{}", sanitize_window_label(&key_source));
+
+    if let Some(existing_win) = app.get_webview_window(&window_label) {
+        focus_webview_window(&existing_win);
+        return;
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let json_paths = serde_json::to_string(&clean_paths).unwrap_or_else(|_| "[]".to_string());
+        let escaped_json = json_paths.replace('\\', "\\\\").replace('\'', "\\'");
+        let init_script = format!(
+            "window.__INITIAL_VIEW__ = 'properties'; window.__INITIAL_PROPERTIES_PATHS__ = JSON.parse('{}');",
+            escaped_json
+        );
+        let query = format!(
+            "index.html?view=properties&paths={}",
+            urlencoding::encode(&json_paths)
+        );
+
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &window_label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
+        )
+        .initialization_script(&init_script)
+        .title(format!("{} Properties", display_title))
+        .inner_size(450.0, 510.0)
+        .min_inner_size(380.0, 420.0)
+        .decorations(false)
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                if clean_paths.len() == 1 {
+                    if let Some(kind) = icon::icon_kind_for_path(&clean_paths[0]) {
+                        icon::apply_window_icon_by_kind(&win, kind);
+                    }
+                }
+                focus_webview_window(&win);
+            }
+            Err(e) => eprintln!("Failed to open Properties window: {}", e),
+        }
+    });
+}
+
+#[tauri::command]
+fn open_preferences_window(app: AppHandle) {
+    const PREF_WINDOW_LABEL: &str = "preferences";
+    if let Some(existing_win) = app.get_webview_window(PREF_WINDOW_LABEL) {
+        focus_webview_window(&existing_win);
+        return;
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let init_script = "window.__INITIAL_VIEW__ = 'preferences';";
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            PREF_WINDOW_LABEL,
+            tauri::WebviewUrl::App(std::path::PathBuf::from("index.html?view=preferences")),
+        )
+        .initialization_script(init_script)
+        .title("Preferences — MHZipy")
+        .inner_size(660.0, 620.0)
+        .min_inner_size(480.0, 440.0)
+        .decorations(false)
+        .resizable(true)
+        .center()
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                focus_webview_window(&win);
+            }
+            Err(e) => eprintln!("Failed to open Preferences window: {}", e),
         }
     });
 }
@@ -3356,6 +3990,7 @@ fn open_powershell_manager_cli(app: &AppHandle, script_path: &str) {
         .build()
         {
             Ok(win) => {
+                icon::apply_window_icon_by_kind(&win, "ps1");
                 focus_webview_window(&win);
                 println!("PowerShell manager opened: {}", clean_path);
             }
@@ -3467,23 +4102,7 @@ fn open_cli_targets(app: &AppHandle, targets: &[CliFileTarget], is_cold_start: b
                 explorer_opened_count += 1;
                 open_explorer_nav_target(app, &target.path, None, None, is_cold_start, use_new);
             }
-            CliTargetKind::Zip => {
-                let parent = Path::new(&target.path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "C:\\".to_string());
-                let use_new = explorer_opened_count > 0;
-                explorer_opened_count += 1;
-                open_explorer_nav_target(
-                    app,
-                    &parent,
-                    Some(&target.path),
-                    Some(&target.path),
-                    is_cold_start,
-                    use_new,
-                );
-            }
+            CliTargetKind::Zip => open_zip_viewer(app, &target.path, target.title.as_deref()),
             CliTargetKind::OtherFile => {
                 let parent = Path::new(&target.path)
                     .parent()
@@ -3613,18 +4232,18 @@ fn register_windows_file_associations() {}
 async fn extract_pdf_pages(input_path: String, output_path: String, pages: Vec<u32>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if pages.is_empty() {
-            return Err("추출할 페이지가 지정되지 않았습니다.".to_string());
+            return Err("No pages specified for extraction.".to_string());
         }
 
         let mut doc = lopdf::Document::load(&input_path)
-            .map_err(|e| format!("PDF 문서를 읽을 수 없습니다: {}", e))?;
+            .map_err(|e| format!("Failed to read PDF document: {}", e))?;
 
         let all_pages = doc.get_pages();
         let total_pages = all_pages.len() as u32;
 
         for &p in &pages {
             if p == 0 || p > total_pages {
-                return Err(format!("유효하지 않은 페이지 번호입니다: {} (총 {}페이지)", p, total_pages));
+                return Err(format!("Invalid page number: {} (total {} pages)", p, total_pages));
             }
         }
 
@@ -3636,9 +4255,9 @@ async fn extract_pdf_pages(input_path: String, output_path: String, pages: Vec<u
 
         doc.delete_pages(&pages_to_delete);
         doc.save(&output_path)
-            .map_err(|e| format!("새 PDF 파일 저장에 실패했습니다: {}", e))?;
+            .map_err(|e| format!("Failed to save new PDF file: {}", e))?;
 
-        Ok(format!("{}개 페이지가 성공적으로 추출되어 저장되었습니다.", pages.len()))
+        Ok(format!("Successfully extracted and saved {} page(s).", pages.len()))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3649,13 +4268,13 @@ async fn extract_pdf_pages(input_path: String, output_path: String, pages: Vec<u
 async fn encrypt_pdf_file(input_path: String, output_path: String, password: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if password.is_empty() {
-            return Err("암호를 입력해 주세요.".to_string());
+            return Err("Please enter a password.".to_string());
         }
 
         pdf_encrypt::encrypt_pdf(&input_path, &output_path, &password)
-            .map_err(|e| format!("PDF 암호화에 실패했습니다: {}", e))?;
+            .map_err(|e| format!("Failed to encrypt PDF: {}", e))?;
 
-        Ok("PDF 파일이 암호화되어 성공적으로 저장되었습니다.".to_string())
+        Ok("PDF file encrypted and saved successfully.".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3666,9 +4285,9 @@ async fn encrypt_pdf_file(input_path: String, output_path: String, password: Str
 async fn decrypt_pdf_file(input_path: String, output_path: String, password: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         pdf_encrypt::decrypt_pdf(&input_path, &output_path, &password)
-            .map_err(|e| format!("PDF 암호 해제에 실패했습니다 (비밀번호 확인 필요): {}", e))?;
+            .map_err(|e| format!("Failed to decrypt PDF (please check the password): {}", e))?;
 
-        Ok("PDF 암호가 성공적으로 해제되어 저장되었습니다.".to_string())
+        Ok("PDF password removed and saved successfully.".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3685,7 +4304,7 @@ async fn check_pdf_encrypted(file_path: String) -> Result<bool, String> {
                 if err_str.contains("encrypt") || err_str.contains("password") {
                     Ok(true)
                 } else {
-                    Err(format!("PDF 확인 실패: {}", e))
+                    Err(format!("Failed to inspect PDF: {}", e))
                 }
             }
         }
@@ -3699,11 +4318,11 @@ async fn check_pdf_encrypted(file_path: String) -> Result<bool, String> {
 async fn save_pdf_bytes(output_path: String, data: Vec<u8>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if data.is_empty() {
-            return Err("저장할 데이터가 비어 있습니다.".to_string());
+            return Err("No data to save.".to_string());
         }
         std::fs::write(&output_path, &data)
-            .map_err(|e| format!("파일 저장 실패: {}", e))?;
-        Ok("파일이 성공적으로 저장되었습니다.".to_string())
+            .map_err(|e| format!("Failed to save file: {}", e))?;
+        Ok("File saved successfully.".to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3713,7 +4332,7 @@ async fn save_pdf_bytes(output_path: String, data: Vec<u8>) -> Result<String, St
 #[tauri::command]
 async fn read_binary_file(path: String) -> Result<Vec<u8>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        std::fs::read(&path).map_err(|e| format!("파일 읽기 실패 {}: {}", path, e))
+        std::fs::read(&path).map_err(|e| format!("Failed to read file {}: {}", path, e))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3878,6 +4497,7 @@ fn open_pdf_print_dialog(
         }
 
         if let Ok(win) = builder.build() {
+            icon::apply_window_icon_by_kind(&win, "pdf");
             focus_webview_window(&win);
         }
     });
@@ -3921,28 +4541,28 @@ async fn execute_webview_print(
             let controller = pw.controller();
             let Ok(core) = controller.CoreWebView2() else {
                 let _ = tx.send(Err(
-                    "CoreWebView2 인터페이스를 가져올 수 없습니다.".to_string()
+                    "Failed to retrieve CoreWebView2 interface.".to_string()
                 ));
                 return;
             };
 
             let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
-                let _ = tx.send(Err("ICoreWebView2_2 캐스팅 실패".to_string()));
+                let _ = tx.send(Err("Failed to cast to ICoreWebView2_2.".to_string()));
                 return;
             };
 
             let Ok(env) = core2.Environment() else {
-                let _ = tx.send(Err("WebView2 Environment 조회 실패".to_string()));
+                let _ = tx.send(Err("Failed to query WebView2 Environment.".to_string()));
                 return;
             };
 
             let Ok(env6) = env.cast::<ICoreWebView2Environment6>() else {
-                let _ = tx.send(Err("ICoreWebView2Environment6 캐스팅 실패".to_string()));
+                let _ = tx.send(Err("Failed to cast to ICoreWebView2Environment6.".to_string()));
                 return;
             };
 
             let Ok(settings) = env6.CreatePrintSettings() else {
-                let _ = tx.send(Err("PrintSettings 생성 실패".to_string()));
+                let _ = tx.send(Err("Failed to create PrintSettings.".to_string()));
                 return;
             };
 
@@ -3966,7 +4586,7 @@ async fn execute_webview_print(
             if let Some(pdf_out) = save_to_pdf_path {
                 if !pdf_out.trim().is_empty() {
                     let Ok(core7) = core.cast::<ICoreWebView2_7>() else {
-                        let _ = tx.send(Err("ICoreWebView2_7 캐스팅 실패".to_string()));
+                        let _ = tx.send(Err("Failed to cast to ICoreWebView2_7.".to_string()));
                         return;
                     };
                     let wide_path: Vec<u16> = std::ffi::OsStr::new(pdf_out.trim())
@@ -4021,7 +4641,7 @@ async fn execute_webview_print(
             }
 
             let Ok(core16) = core.cast::<ICoreWebView2_16>() else {
-                let _ = tx.send(Err("ICoreWebView2_16 캐스팅 실패".to_string()));
+                let _ = tx.send(Err("Failed to cast to ICoreWebView2_16.".to_string()));
                 return;
             };
 
@@ -6549,6 +7169,7 @@ pub fn run() {
             get_folder_images,
             get_folder_videos,
             icon::get_file_icons,
+            icon::set_window_icon_by_kind,
             native_dnd::start_native_file_drag,
             extract_pdf_pages,
             encrypt_pdf_file,
@@ -6559,7 +7180,17 @@ pub fn run() {
             get_system_printers,
             open_printer_properties,
             open_pdf_viewer_window,
+            open_empty_pdf_viewer_window,
+            unregister_pdf_tab_path,
             open_markdown_editor_window,
+            open_empty_markdown_editor_window,
+            unregister_md_tab_path,
+            open_zip_viewer_window,
+            get_basic_properties,
+            calculate_paths_size,
+            get_folder_tree_text,
+            open_properties_window,
+            open_preferences_window,
             take_pending_cli_navigation,
             open_pdf_print_dialog,
             execute_webview_print,
@@ -6575,7 +7206,9 @@ pub fn run() {
             marhhub_bridge::marhhub_open_message,
             marhhub_bridge::marhhub_register_project_folder,
             marhhub_bridge::marhhub_lookup_folder_provenance,
-            marhhub_bridge::marhhub_list_project_spaces
+            marhhub_bridge::marhhub_list_project_spaces,
+            file_create::create_shortcut,
+            file_create::create_office_file
         ])
         // .invoke_handler(tauri::generate_handler![greet])
         .run(tauri::generate_context!())
