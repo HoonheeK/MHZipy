@@ -123,6 +123,13 @@ const parseSizeQuery = (input: string) => {
 
 const FILE_TYPES = ['All', 'Folder', 'Image', 'Video', 'Audio', 'Archive', 'Document', 'Code'];
 
+function parseExcludeTerms(raw: string): string[] {
+  return raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim().replace(/^-+/, '').replace(/\//g, '\\').toLowerCase())
+    .filter(Boolean);
+}
+
 const SearchView = memo(function SearchView({
   searchQuery,
   onNavigate,
@@ -230,6 +237,8 @@ const SearchView = memo(function SearchView({
   const [useRegex, setUseRegex] = useState(searchConfig?.useRegex || false);
   const [showFilters, setShowFilters] = useState(searchConfig?.showFilters || false);
   const [selectedType, setSelectedType] = useState(searchConfig?.type || 'All');
+  const [excludeType, setExcludeType] = useState(Boolean(searchConfig?.excludeType));
+  const [excludeQuery, setExcludeQuery] = useState(searchConfig?.excludeQuery || '');
   const [dateAfter, setDateAfter] = useState(searchConfig?.dateAfter || '');
   const [dateBefore, setDateBefore] = useState(searchConfig?.dateBefore || '');
   const [regexError, setRegexError] = useState<string | null>(null);
@@ -276,6 +285,8 @@ const SearchView = memo(function SearchView({
     const nextUseRegex = Boolean(preset.useRegex);
     const nextSizeQuery = preset.sizeQuery || '';
     const nextType = preset.type || 'All';
+    const nextExcludeType = Boolean(preset.excludeType);
+    const nextExcludeQuery = preset.excludeQuery || '';
     const nextDateAfter = preset.dateAfter || '';
     const nextDateBefore = preset.dateBefore || '';
     const nextSearchMode = preset.searchMode || 'directory';
@@ -287,13 +298,15 @@ const SearchView = memo(function SearchView({
     setUseRegex(nextUseRegex);
     setSizeQuery(nextSizeQuery);
     setSelectedType(nextType);
+    setExcludeType(nextExcludeType);
+    setExcludeQuery(nextExcludeQuery);
     setDateAfter(nextDateAfter);
     setDateBefore(nextDateBefore);
     setSearchMode(nextSearchMode);
     if (preset.directorySearchPaths && preset.directorySearchPaths.length > 0) {
       setDirectorySearchPaths(nextDirPaths);
     }
-    if (nextSizeQuery || nextType !== 'All' || nextDateAfter || nextDateBefore) {
+    if (nextSizeQuery || nextType !== 'All' || nextExcludeQuery || nextDateAfter || nextDateBefore) {
       setShowFilters(true);
     }
     setIsPresetDropdownOpen(false);
@@ -307,6 +320,8 @@ const SearchView = memo(function SearchView({
         directorySearchPaths: nextDirPaths,
         sizeQuery: nextSizeQuery,
         type: nextType,
+        excludeType: nextExcludeType,
+        excludeQuery: nextExcludeQuery,
         dateAfter: nextDateAfter,
         dateBefore: nextDateBefore,
       });
@@ -331,6 +346,8 @@ const SearchView = memo(function SearchView({
       useRegex,
       sizeQuery,
       type: selectedType,
+      excludeType,
+      excludeQuery,
       dateAfter,
       dateBefore,
       searchMode,
@@ -418,6 +435,8 @@ const SearchView = memo(function SearchView({
       useRegex,
       sizeQuery,
       type: selectedType,
+      excludeType,
+      excludeQuery,
       dateAfter,
       dateBefore,
       showFilters,
@@ -443,7 +462,7 @@ const SearchView = memo(function SearchView({
       onSaveSearchConfigRef.current(nextConfig);
     }, 1000);
     return () => clearTimeout(handler);
-  }, [localQuery, useRegex, sizeQuery, selectedType, dateAfter, dateBefore, showFilters, searchMode, directorySearchPaths, presets, recentSearches]);
+  }, [localQuery, useRegex, sizeQuery, selectedType, excludeType, excludeQuery, dateAfter, dateBefore, showFilters, searchMode, directorySearchPaths, presets, recentSearches]);
 
   // Regex 유효성 검사 및 에러 상태 관리 (사이드 이펙트 분리)
   useEffect(() => {
@@ -595,6 +614,8 @@ const SearchView = memo(function SearchView({
     directorySearchPaths?: Set<string>;
     sizeQuery?: string;
     type?: string;
+    excludeType?: boolean;
+    excludeQuery?: string;
     dateAfter?: string;
     dateBefore?: string;
   }) => {
@@ -605,6 +626,9 @@ const SearchView = memo(function SearchView({
     const targetDirPaths = override?.directorySearchPaths !== undefined ? override.directorySearchPaths : directorySearchPaths;
     const targetSizeQuery = override?.sizeQuery !== undefined ? override.sizeQuery : sizeQuery;
     const targetType = override?.type !== undefined ? override.type : selectedType;
+    const targetExcludeType = override?.excludeType !== undefined ? override.excludeType : excludeType;
+    const targetExcludeQuery = override?.excludeQuery !== undefined ? override.excludeQuery : excludeQuery;
+    const targetExcludeTerms = parseExcludeTerms(targetExcludeQuery);
     const targetDateAfter = override?.dateAfter !== undefined ? override.dateAfter : dateAfter;
     const targetDateBefore = override?.dateBefore !== undefined ? override.dateBefore : dateBefore;
 
@@ -633,8 +657,8 @@ const SearchView = memo(function SearchView({
     if (targetMode === 'index' && !isIndexReady) {
       setDialogState({
         open: true,
-        title: t('search.mftIndex', { defaultValue: 'MFT Index' }),
-        message: 'MFT Index is not ready yet. Please click "Run MFT Indexing" first or switch to Folder mode.',
+        title: t('search.mftIndex', { defaultValue: 'Instant' }),
+        message: 'Index is not ready yet. Please click "Build Index" first or switch to Standard mode.',
       });
       return;
     }
@@ -642,7 +666,7 @@ const SearchView = memo(function SearchView({
     if (targetMode === 'directory' && targetDirPaths.size === 0) {
       setDialogState({
         open: true,
-        title: t('search.folder', { defaultValue: 'Folder' }),
+        title: t('search.folder', { defaultValue: 'Standard' }),
         message: 'Please select at least one folder to search.',
       });
       return;
@@ -670,7 +694,18 @@ const SearchView = memo(function SearchView({
       let wasCancelled = false;
 
       if (targetMode === 'index') {
-        const paths = await invoke<string[]>('search_mft', { query: trimmedQuery, useRegex: targetUseRegex });
+        const searchRoots = targetDirPaths.size > 0
+          ? getOptimalSearchRoots(Array.from(targetDirPaths))
+          : [];
+        const paths = await invoke<string[]>('search_mft', {
+          query: trimmedQuery,
+          useRegex: targetUseRegex,
+          folderPaths: searchRoots.length > 0 ? searchRoots : null,
+          fileType: targetType !== 'All' ? targetType : null,
+          excludeFileType: targetExcludeType,
+          excludeTerms: targetExcludeTerms.length > 0 ? targetExcludeTerms : null,
+          searchId: runId,
+        });
         if (!isMountedRef.current || runId !== searchRunIdRef.current) return;
 
         if (stoppedRunIdRef.current === runId) {
@@ -693,6 +728,9 @@ const SearchView = memo(function SearchView({
           query: trimmedQuery,
           useRegex: targetUseRegex,
           searchId: runId,
+          fileType: targetType !== 'All' ? targetType : null,
+          excludeFileType: targetExcludeType,
+          excludeTerms: targetExcludeTerms.length > 0 ? targetExcludeTerms : null,
         });
         if (!isMountedRef.current || runId !== searchRunIdRef.current) return;
         finalFiles = res.entries.map(toFileData);
@@ -715,6 +753,8 @@ const SearchView = memo(function SearchView({
             useRegex: targetUseRegex,
             sizeQuery: targetSizeQuery,
             type: targetType,
+            excludeType: targetExcludeType,
+            excludeQuery: targetExcludeQuery,
             dateAfter: targetDateAfter,
             dateBefore: targetDateBefore,
             searchMode: targetMode,
@@ -748,6 +788,8 @@ const SearchView = memo(function SearchView({
     directorySearchPaths,
     sizeQuery,
     selectedType,
+    excludeType,
+    excludeQuery,
     dateAfter,
     dateBefore,
     isIndexReady,
@@ -766,11 +808,21 @@ const SearchView = memo(function SearchView({
   const filteredResults = useMemo(() => {
     const parsedSize = parseSizeQuery(sizeQuery);
     let regex: RegExp | null = null;
+    const allExcludes = parseExcludeTerms(excludeQuery);
 
     if (submittedUseRegex && submittedQuery) {
       try {
         regex = new RegExp(submittedQuery, 'i');
       } catch (e) {
+      }
+    } else if (!submittedUseRegex && submittedQuery) {
+      for (const tok of submittedQuery.split(/\s+/)) {
+        if (tok.length > 1 && tok.startsWith('-')) {
+          const ex = tok.slice(1).replace(/\//g, '\\').toLowerCase();
+          if (ex && !allExcludes.includes(ex)) {
+            allExcludes.push(ex);
+          }
+        }
       }
     }
 
@@ -780,16 +832,27 @@ const SearchView = memo(function SearchView({
         if (!regex.test(file.name)) return false;
       }
 
-      // 2. Type Filter
+      // 1.5. Exclude Terms Filter (Name & Path)
+      if (allExcludes.length > 0) {
+        const lowerPath = file.path.replace(/\//g, '\\').toLowerCase();
+        const lowerName = file.name.toLowerCase();
+        if (allExcludes.some(ex => lowerName.includes(ex) || lowerPath.includes(ex))) {
+          return false;
+        }
+      }
+
+      // 2. Type Filter (supports Include / Exclude toggle)
       if (selectedType !== 'All') {
         const ext = file.extension.toLowerCase();
-        if (selectedType === 'Folder') { if (!file.isDirectory) return false; }
-        else if (selectedType === 'Image') { if (!['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg'].includes(ext)) return false; }
-        else if (selectedType === 'Video') { if (!['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext)) return false; }
-        else if (selectedType === 'Audio') { if (!['mp3', 'wav', 'ogg', 'flac'].includes(ext)) return false; }
-        else if (selectedType === 'Archive') { if (!['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return false; }
-        else if (selectedType === 'Document') { if (!['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md'].includes(ext)) return false; }
-        else if (selectedType === 'Code') { if (!['js', 'ts', 'tsx', 'jsx', 'html', 'css', 'json', 'rs', 'py', 'java'].includes(ext)) return false; }
+        let typeMatch = true;
+        if (selectedType === 'Folder') { typeMatch = file.isDirectory; }
+        else if (selectedType === 'Image') { typeMatch = !file.isDirectory && ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'svg'].includes(ext); }
+        else if (selectedType === 'Video') { typeMatch = !file.isDirectory && ['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext); }
+        else if (selectedType === 'Audio') { typeMatch = !file.isDirectory && ['mp3', 'wav', 'ogg', 'flac'].includes(ext); }
+        else if (selectedType === 'Archive') { typeMatch = !file.isDirectory && ['zip', 'rar', '7z', 'tar', 'gz'].includes(ext); }
+        else if (selectedType === 'Document') { typeMatch = !file.isDirectory && ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md'].includes(ext); }
+        else if (selectedType === 'Code') { typeMatch = !file.isDirectory && ['js', 'ts', 'tsx', 'jsx', 'html', 'css', 'json', 'rs', 'py', 'java'].includes(ext); }
+        if (excludeType ? typeMatch : !typeMatch) return false;
       }
 
       // 3. Date Filter
@@ -815,7 +878,7 @@ const SearchView = memo(function SearchView({
 
       return true;
     });
-  }, [results, submittedQuery, submittedUseRegex, sizeQuery, selectedType, dateAfter, dateBefore]);
+  }, [results, submittedQuery, submittedUseRegex, sizeQuery, selectedType, excludeType, excludeQuery, dateAfter, dateBefore]);
 
 
   const handleSelectFolder = async () => {
@@ -873,18 +936,28 @@ const SearchView = memo(function SearchView({
                   transition: 'all 0.15s'
                 }}
               >
-                {isIndexing ? '⏳ Indexing...' : (isIndexReady ? '🔄 Re-index MFT' : '🚀 Run MFT Indexing')}
+                {isIndexing
+                  ? '⏳ Indexing...'
+                  : (isIndexReady
+                    ? `🔄 ${t('search.refreshIndex', { defaultValue: 'Refresh Index' })}`
+                    : `🚀 ${t('search.buildIndex', { defaultValue: 'Build Index' })}`)}
               </button>
             )}
 
             <div style={{ display: 'flex', gap: '4px', backgroundColor: '#1e293b', padding: '3px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
-              <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', padding: '3px 10px', borderRadius: '6px', backgroundColor: searchMode === 'index' ? '#38bdf8' : 'transparent', transition: 'all 0.15s' }}>
+              <label
+                title={t('search.instantTooltip', { defaultValue: 'Uses a pre-built index (NTFS MFT) for near-instant search across C: and selected folders.' })}
+                style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', padding: '3px 10px', borderRadius: '6px', backgroundColor: searchMode === 'index' ? '#38bdf8' : 'transparent', transition: 'all 0.15s' }}
+              >
                 <input type="radio" checked={searchMode === 'index'} onChange={() => setSearchMode('index')} style={{ display: 'none' }} />
-                <span style={{ fontSize: '0.82em', fontWeight: searchMode === 'index' ? '700' : '500', color: searchMode === 'index' ? '#0f172a' : '#94a3b8' }}>⚡ {t('search.mftIndex', { defaultValue: 'MFT Index' })}</span>
+                <span style={{ fontSize: '0.82em', fontWeight: searchMode === 'index' ? '700' : '500', color: searchMode === 'index' ? '#0f172a' : '#94a3b8' }}>⚡ {t('search.mftIndex', { defaultValue: 'Instant' })}</span>
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', padding: '3px 10px', borderRadius: '6px', backgroundColor: searchMode === 'directory' ? '#38bdf8' : 'transparent', transition: 'all 0.15s' }}>
+              <label
+                title={t('search.standardTooltip', { defaultValue: 'Scans selected folders, external drives, or network folders live without an index.' })}
+                style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', padding: '3px 10px', borderRadius: '6px', backgroundColor: searchMode === 'directory' ? '#38bdf8' : 'transparent', transition: 'all 0.15s' }}
+              >
                 <input type="radio" checked={searchMode === 'directory'} onChange={() => setSearchMode('directory')} style={{ display: 'none' }} />
-                <span style={{ fontSize: '0.82em', fontWeight: searchMode === 'directory' ? '700' : '500', color: searchMode === 'directory' ? '#0f172a' : '#94a3b8' }}>📂 {t('search.folder', { defaultValue: 'Folder' })}</span>
+                <span style={{ fontSize: '0.82em', fontWeight: searchMode === 'directory' ? '700' : '500', color: searchMode === 'directory' ? '#0f172a' : '#94a3b8' }}>📂 {t('search.folder', { defaultValue: 'Standard' })}</span>
               </label>
             </div>
 
@@ -897,6 +970,17 @@ const SearchView = memo(function SearchView({
               }}
             >
               <span>⚙️ {t('search.filterSettings', { defaultValue: 'Filter Settings' })}</span>
+              {(excludeQuery.trim() || selectedType !== 'All' || sizeQuery.trim() || dateAfter || dateBefore) && (
+                <span
+                  style={{
+                    width: '7px',
+                    height: '7px',
+                    borderRadius: '50%',
+                    backgroundColor: (excludeQuery.trim() || (selectedType !== 'All' && excludeType)) ? '#f87171' : '#38bdf8',
+                    display: 'inline-block',
+                  }}
+                />
+              )}
             </button>
 
             {/* Presets & Recent Dropdown Anchor */}
@@ -999,9 +1083,10 @@ const SearchView = memo(function SearchView({
                             </div>
                             <div style={{ fontSize: '0.74em', color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {p.query ? `"${p.query}"` : '(No keyword)'}
-                              {p.type !== 'All' ? ` • ${p.type}` : ''}
+                              {p.type !== 'All' ? ` • ${p.excludeType ? '≠' : ''}${p.type}` : ''}
+                              {p.excludeQuery ? ` • 🚫${p.excludeQuery}` : ''}
                               {p.sizeQuery ? ` • ${p.sizeQuery}` : ''}
-                              {p.searchMode === 'index' ? ' • MFT' : ' • Folder'}
+                              {p.searchMode === 'index' ? ' • Instant' : ' • Standard'}
                             </div>
                           </div>
                           <button
@@ -1227,7 +1312,10 @@ const SearchView = memo(function SearchView({
             {/* Helper Tooltip */}
             <div style={{ backgroundColor: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.2)', borderRadius: '6px', padding: '8px 12px', marginBottom: '12px', fontSize: '0.82em', color: '#bae6fd' }}>
               <div style={{ fontWeight: 'bold', marginBottom: '4px', color: '#38bdf8' }}>💡 Search Tips</div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                <div>
+                  <span style={{ fontWeight: '600' }}>Exclude:</span> <code>-word</code> (e.g. <code>report -draft</code>)
+                </div>
                 <div>
                   <span style={{ fontWeight: '600' }}>Regex:</span> <code>^</code>(Start), <code>$</code>(End), <code>.*</code>(Contains)
                 </div>
@@ -1237,14 +1325,90 @@ const SearchView = memo(function SearchView({
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '12px' }}>
-              {/* Type Filter */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              {/* Exclude Keywords / Path Filter */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '0.82em', fontWeight: 'bold', color: '#94a3b8' }}>📂 {t('search.fileType', { defaultValue: 'File Type' })}</label>
+                <label style={{ fontSize: '0.82em', fontWeight: 'bold', color: '#f87171' }}>
+                  🚫 {t('search.exclude', { defaultValue: 'Exclude (Name / Path)' })}
+                </label>
+                <input
+                  type="text"
+                  value={excludeQuery}
+                  onChange={(e) => setExcludeQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && localQuery.trim()) {
+                      e.preventDefault();
+                      void executeSearch();
+                    }
+                  }}
+                  placeholder={t('search.excludePlaceholder', 'e.g. node_modules, .tmp, backup')}
+                  style={{
+                    padding: '6px 10px',
+                    border: excludeQuery.trim() ? '1px solid rgba(248, 113, 113, 0.55)' : '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#f8fafc',
+                    fontSize: '0.88em',
+                    outline: 'none'
+                  }}
+                />
+              </div>
+
+              {/* Type Filter with Include / Exclude toggle */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <label style={{ fontSize: '0.82em', fontWeight: 'bold', color: '#94a3b8' }}>📂 {t('search.fileType', { defaultValue: 'File Type' })}</label>
+                  {selectedType !== 'All' && (
+                    <div style={{ display: 'inline-flex', borderRadius: '5px', overflow: 'hidden', border: '1px solid rgba(255, 255, 255, 0.12)', fontSize: '0.72em' }}>
+                      <button
+                        type="button"
+                        onClick={() => setExcludeType(false)}
+                        style={{
+                          padding: '1px 7px',
+                          border: 'none',
+                          cursor: 'pointer',
+                          fontWeight: !excludeType ? 700 : 500,
+                          backgroundColor: !excludeType ? '#0284c7' : '#0f172a',
+                          color: !excludeType ? '#ffffff' : '#94a3b8',
+                        }}
+                      >
+                        {t('search.include', { defaultValue: 'Include' })}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExcludeType(true)}
+                        style={{
+                          padding: '1px 7px',
+                          border: 'none',
+                          cursor: 'pointer',
+                          fontWeight: excludeType ? 700 : 500,
+                          backgroundColor: excludeType ? '#dc2626' : '#0f172a',
+                          color: excludeType ? '#ffffff' : '#94a3b8',
+                        }}
+                      >
+                        {t('search.excludeShort', { defaultValue: 'Exclude' })}
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <select
                   value={selectedType}
-                  onChange={(e) => setSelectedType(e.target.value)}
-                  style={{ padding: '6px 8px', borderRadius: '6px', border: '1px solid rgba(255, 255, 255, 0.12)', backgroundColor: '#1e293b', color: '#f8fafc', fontSize: '0.88em', outline: 'none' }}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelectedType(next);
+                    if (next === 'All') setExcludeType(false);
+                  }}
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    border: selectedType !== 'All' && excludeType
+                      ? '1px solid rgba(248, 113, 113, 0.55)'
+                      : '1px solid rgba(255, 255, 255, 0.12)',
+                    backgroundColor: '#1e293b',
+                    color: '#f8fafc',
+                    fontSize: '0.88em',
+                    outline: 'none'
+                  }}
                 >
                   {FILE_TYPES.map(t => <option key={t} value={t} style={{ backgroundColor: '#1e293b', color: '#f8fafc' }}>{t}</option>)}
                 </select>
@@ -1285,59 +1449,82 @@ const SearchView = memo(function SearchView({
           </div>
         )}
 
-        {/* Context Specific Controls (Folder Select in Directory Mode) */}
-        {searchMode === 'directory' && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '2px' }}>
-            <div style={{ position: 'relative', width: '100%' }} ref={folderSelectRef}>
-              <div
-                onClick={() => setIsFolderSelectOpen(!isFolderSelectOpen)}
-                style={{
-                  border: '1px solid rgba(255, 255, 255, 0.12)',
-                  padding: '7px 12px',
-                  borderRadius: '7px',
-                  cursor: 'pointer',
-                  backgroundColor: '#1e293b',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  fontSize: '0.88em',
-                  color: '#e2e8f0'
-                }}
+        {/* Folder Filter Selector (Available in both Folder Search and MFT Index modes) */}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '2px' }}>
+          <div style={{ position: 'relative', width: '100%' }} ref={folderSelectRef}>
+            <div
+              onClick={() => setIsFolderSelectOpen(!isFolderSelectOpen)}
+              style={{
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+                padding: '7px 12px',
+                borderRadius: '7px',
+                cursor: 'pointer',
+                backgroundColor: '#1e293b',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '0.88em',
+                color: '#e2e8f0'
+              }}
+            >
+              <span
+                style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                title={Array.from(directorySearchPaths).join('\n')}
               >
-                <span
-                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  title={Array.from(directorySearchPaths).join('\n')}
-                >
-                  {directorySearchPaths.size === 0
-                    ? '📂 ' + t('search.selectFolder', { defaultValue: 'Select folder to search (includes Quick Access)...' })
-                    : `📂 ${Array.from(directorySearchPaths).join(', ')}`}
-                </span>
-                <span style={{ fontSize: '0.8em', marginLeft: '6px', color: '#94a3b8' }}>{isFolderSelectOpen ? '▲' : '▼'}</span>
-              </div>
+                {directorySearchPaths.size === 0
+                  ? (searchMode === 'index'
+                    ? '📂 ' + t('search.allIndexedDrives', { defaultValue: 'All Indexed Drives (Click to filter by folders...)' })
+                    : '📂 ' + t('search.selectFolder', { defaultValue: 'Select folder to search (includes Quick Access)...' }))
+                  : `📂 ${Array.from(directorySearchPaths).join(', ')}`}
+              </span>
+              <span style={{ fontSize: '0.8em', marginLeft: '6px', color: '#94a3b8' }}>{isFolderSelectOpen ? '▲' : '▼'}</span>
+            </div>
 
-              {isFolderSelectOpen && (
-                <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, border: '1px solid rgba(255, 255, 255, 0.15)', borderTop: 'none', backgroundColor: '#1e293b', zIndex: 1000, maxHeight: '300px', overflowY: 'auto', boxShadow: '0 8px 16px rgba(0,0,0,0.4)', borderRadius: '0 0 8px 8px' }}>
-                  {[...new Set([...quickAccess, ...directorySearchPaths])].sort().map(path => (
-                    <div key={path} style={{ padding: '8px 12px', borderBottom: '1px solid rgba(255, 255, 255, 0.06)' }}>
-                      <label title={path} style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', width: '100%' }}>
-                        <input
-                          type="checkbox"
-                          checked={directorySearchPaths.has(path)}
-                          onChange={() => handleToggleDirectoryPath(path)}
-                          style={{ marginRight: '8px' }}
-                        />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.88em', color: '#e2e8f0' }}>{path}</span>
-                      </label>
-                    </div>
-                  ))}
-                  <div style={{ padding: '8px', textAlign: 'center', backgroundColor: '#151d2f' }}>
-                    <button onClick={handleSelectFolder} style={{ padding: '4px 10px', cursor: 'pointer', fontSize: '0.82em', color: '#38bdf8', background: 'none', border: 'none', fontWeight: '600' }}>+ {t('search.browseFolders', { defaultValue: 'Browse other folders...' })}</button>
+            {isFolderSelectOpen && (
+              <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, border: '1px solid rgba(255, 255, 255, 0.15)', borderTop: 'none', backgroundColor: '#1e293b', zIndex: 1000, maxHeight: '300px', overflowY: 'auto', boxShadow: '0 8px 16px rgba(0,0,0,0.4)', borderRadius: '0 0 8px 8px' }}>
+                <div style={{ padding: '6px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid rgba(255, 255, 255, 0.08)', backgroundColor: '#151d2f', fontSize: '0.78em' }}>
+                  <span style={{ color: '#94a3b8' }}>
+                    {searchMode === 'index'
+                      ? (directorySearchPaths.size === 0 ? 'All Indexed Drives' : `${directorySearchPaths.size} folder(s) selected`)
+                      : `${directorySearchPaths.size} folder(s) selected`}
+                  </span>
+                  <div style={{ display: 'flex', gap: '10px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setDirectorySearchPaths(new Set([...quickAccess, ...directorySearchPaths]))}
+                      style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: '1em', padding: 0, fontWeight: 600 }}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDirectorySearchPaths(new Set())}
+                      style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '1em', padding: 0 }}
+                    >
+                      {searchMode === 'index' ? 'Clear (All Drives)' : 'Clear'}
+                    </button>
                   </div>
                 </div>
-              )}
-            </div>
+                {[...new Set([...quickAccess, ...directorySearchPaths])].sort().map(path => (
+                  <div key={path} style={{ padding: '8px 12px', borderBottom: '1px solid rgba(255, 255, 255, 0.06)' }}>
+                    <label title={path} style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', width: '100%' }}>
+                      <input
+                        type="checkbox"
+                        checked={directorySearchPaths.has(path)}
+                        onChange={() => handleToggleDirectoryPath(path)}
+                        style={{ marginRight: '8px' }}
+                      />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.88em', color: '#e2e8f0' }}>{path}</span>
+                    </label>
+                  </div>
+                ))}
+                <div style={{ padding: '8px', textAlign: 'center', backgroundColor: '#151d2f' }}>
+                  <button onClick={handleSelectFolder} style={{ padding: '4px 10px', cursor: 'pointer', fontSize: '0.82em', color: '#38bdf8', background: 'none', border: 'none', fontWeight: '600' }}>+ {t('search.browseFolders', { defaultValue: 'Browse other folders...' })}</button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* Results Area */}

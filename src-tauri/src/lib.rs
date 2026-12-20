@@ -125,11 +125,28 @@ async fn search_mft(
     state: tauri::State<'_, AppState>,
     query: String,
     use_regex: bool,
+    folder_paths: Option<Vec<String>>,
+    file_type: Option<String>,
+    exclude_file_type: Option<bool>,
+    exclude_terms: Option<Vec<String>>,
+    search_id: Option<u64>,
 ) -> Result<Vec<String>, String> {
+    if let Some(id) = search_id {
+        ACTIVE_SEARCH_ID.store(id, std::sync::atomic::Ordering::SeqCst);
+    }
     let mft = state.mft.clone();
-    let paths = tauri::async_runtime::spawn_blocking(move || mft.search(&query, use_regex))
-        .await
-        .map_err(|e| e.to_string())?;
+    let paths = tauri::async_runtime::spawn_blocking(move || {
+        mft.search(
+            &query,
+            use_regex,
+            folder_paths.as_deref(),
+            file_type.as_deref(),
+            exclude_file_type.unwrap_or(false),
+            exclude_terms.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     // PathBuf를 String으로 변환하여 반환
     Ok(paths
         .into_iter()
@@ -1034,19 +1051,83 @@ async fn search_directories_cancellable(
     query: String,
     use_regex: bool,
     search_id: u64,
+    file_type: Option<String>,
+    exclude_file_type: Option<bool>,
+    exclude_terms: Option<Vec<String>>,
 ) -> Result<CancellableSearchResult, String> {
     ACTIVE_SEARCH_ID.store(search_id, std::sync::atomic::Ordering::SeqCst);
 
     tauri::async_runtime::spawn_blocking(move || {
+        let mut all_excludes: Vec<String> = exclude_terms
+            .map(|terms| {
+                terms
+                    .iter()
+                    .map(|t| t.trim().trim_start_matches('-').replace('/', "\\").to_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut include_tokens: Vec<String> = Vec::new();
         let regex = if use_regex {
             RegexBuilder::new(&query)
                 .case_insensitive(true)
                 .build()
                 .ok()
         } else {
+            for raw_tok in query.split_whitespace() {
+                if raw_tok.len() > 1 && raw_tok.starts_with('-') {
+                    let ex = raw_tok[1..].replace('/', "\\").to_lowercase();
+                    if !ex.is_empty() && !all_excludes.contains(&ex) {
+                        all_excludes.push(ex);
+                    }
+                } else if !raw_tok.is_empty() {
+                    include_tokens.push(raw_tok.to_lowercase());
+                }
+            }
             None
         };
-        let query_lower = query.to_lowercase();
+
+        let type_filter = file_type.as_deref().unwrap_or("All");
+        let invert_type = exclude_file_type.unwrap_or(false);
+
+        let matches_file_type = |is_dir: bool, name: &str| -> bool {
+            if type_filter == "All" || type_filter.is_empty() {
+                return true;
+            }
+            let type_match = if type_filter == "Folder" {
+                is_dir
+            } else if is_dir {
+                false
+            } else {
+                match name.rfind('.') {
+                    Some(idx) if idx > 0 => {
+                        let ext = name[idx + 1..].to_ascii_lowercase();
+                        match type_filter {
+                            "Image" => matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg"),
+                            "Video" => matches!(ext.as_str(), "mp4" | "mkv" | "avi" | "mov" | "webm"),
+                            "Audio" => matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "flac"),
+                            "Archive" => matches!(ext.as_str(), "zip" | "rar" | "7z" | "tar" | "gz"),
+                            "Document" => matches!(
+                                ext.as_str(),
+                                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md"
+                            ),
+                            "Code" => matches!(
+                                ext.as_str(),
+                                "js" | "ts" | "tsx" | "jsx" | "html" | "css" | "json" | "rs" | "py" | "java"
+                            ),
+                            _ => true,
+                        }
+                    }
+                    _ => false,
+                }
+            };
+            if invert_type {
+                !type_match
+            } else {
+                type_match
+            }
+        };
 
         let mut all_entries: Vec<DirectoryEntry> = Vec::new();
         let mut pending_batch: Vec<DirectoryEntry> = Vec::new();
@@ -1057,7 +1138,21 @@ async fn search_directories_cancellable(
         const MAX_RESULTS: usize = 500;
 
         'outer: for root in paths {
-            for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+            let excludes_ref = &all_excludes;
+            let iter = WalkDir::new(&root).into_iter().filter_entry(move |e| {
+                if e.depth() == 0 || excludes_ref.is_empty() {
+                    return true;
+                }
+                if e.file_type().is_dir() {
+                    let dir_name = e.file_name().to_string_lossy().to_lowercase();
+                    if excludes_ref.iter().any(|ex| dir_name.contains(ex)) {
+                        return false;
+                    }
+                }
+                true
+            });
+
+            for entry in iter.filter_map(|e| e.ok()) {
                 if ACTIVE_SEARCH_ID.load(std::sync::atomic::Ordering::Relaxed) != search_id {
                     cancelled = true;
                     break 'outer;
@@ -1065,18 +1160,32 @@ async fn search_directories_cancellable(
 
                 scanned += 1;
 
+                let ft = entry.file_type();
                 let name_cow = entry.file_name().to_string_lossy();
+
+                if !matches_file_type(ft.is_dir(), &name_cow) {
+                    continue;
+                }
+
                 let is_match = if let Some(re) = &regex {
                     re.is_match(&name_cow)
+                } else if include_tokens.is_empty() {
+                    true
                 } else {
-                    name_cow.to_lowercase().contains(&query_lower)
+                    let name_lower = name_cow.to_lowercase();
+                    include_tokens.iter().all(|tok| name_lower.contains(tok))
                 };
 
                 if is_match {
                     let full_path = entry.path().to_string_lossy().to_string();
+                    if !all_excludes.is_empty() {
+                        let path_lower = full_path.to_lowercase();
+                        if all_excludes.iter().any(|ex| path_lower.contains(ex)) {
+                            continue;
+                        }
+                    }
                     if seen_paths.insert(full_path.clone()) {
                         let metadata = entry.metadata().ok();
-                        let ft = entry.file_type();
                         let item = DirectoryEntry {
                             name: name_cow.into_owned(),
                             path: full_path,

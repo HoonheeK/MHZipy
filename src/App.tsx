@@ -29,6 +29,8 @@ export interface SearchPreset {
   useRegex: boolean;
   sizeQuery: string;
   type: string;
+  excludeType?: boolean;
+  excludeQuery?: string;
   dateAfter: string;
   dateBefore: string;
   searchMode: 'index' | 'directory';
@@ -41,6 +43,8 @@ export interface SearchConfig {
   useRegex: boolean;
   sizeQuery: string;
   type: string;
+  excludeType?: boolean;
+  excludeQuery?: string;
   dateAfter: string;
   dateBefore: string;
   showFilters: boolean;

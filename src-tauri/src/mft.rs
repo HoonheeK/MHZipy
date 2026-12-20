@@ -184,10 +184,12 @@ impl MftStore {
         }
 
         path_parts.reverse();
-        let mut path = PathBuf::from(drive_letter);
-        if !drive_letter.ends_with('\\') {
-            path.push("\\");
-        }
+        let root = if drive_letter.ends_with('\\') {
+            drive_letter.to_string()
+        } else {
+            format!("{}\\", drive_letter)
+        };
+        let mut path = PathBuf::from(root);
         for part in path_parts {
             path.push(part);
         }
@@ -672,55 +674,206 @@ impl MftIndex {
         }
     }
 
-    // 3. 검색 및 경로 재구성 (연속 메모리 병렬 스캔 + 제로 할당 ASCII 매칭)
-    pub fn search(&self, query: &str, use_regex: bool) -> Vec<PathBuf> {
+    // 3. 검색 및 경로 재구성 (연속 메모리 병렬 스캔 + 제로 할당 ASCII 매칭 + 폴더/파일 유형/제외 필터)
+    pub fn search(
+        &self,
+        query: &str,
+        use_regex: bool,
+        folder_paths: Option<&[String]>,
+        file_type: Option<&str>,
+        exclude_file_type: bool,
+        exclude_terms: Option<&[String]>,
+    ) -> Vec<PathBuf> {
         let Ok(store) = self.store.read() else {
             return Vec::new();
         };
 
+        // 폴더 필터 전처리: 소문자 + 백슬래시 정규화 (심볼릭 링크/정션 실제 경로도 함께 포함)
+        let mut normalized_folders: Vec<(String, String)> = Vec::new();
+        if let Some(paths) = folder_paths {
+            for p in paths {
+                let raw = p.trim();
+                if raw.is_empty() {
+                    continue;
+                }
+                let mut push_norm = |s: &str| {
+                    let clean = s
+                        .trim()
+                        .trim_start_matches(r"\\?\")
+                        .replace('/', "\\")
+                        .trim_end_matches('\\')
+                        .to_lowercase();
+                    if !clean.is_empty() && !normalized_folders.iter().any(|(c, _)| c == &clean) {
+                        let prefix = format!("{}\\", clean);
+                        normalized_folders.push((clean, prefix));
+                    }
+                };
+                push_norm(raw);
+                if let Ok(canon) = std::fs::canonicalize(raw) {
+                    push_norm(&canon.to_string_lossy());
+                }
+            }
+        }
+
+        // 선택된 폴더가 있는데 현재 MFT 드라이브와 일치하는 경로가 하나도 없으면 즉시 빈 결과 반환
+        if !normalized_folders.is_empty() {
+            let drive_prefix = format!("{}:", self.drive_letter.trim_end_matches(':').to_lowercase());
+            let has_matching_drive = normalized_folders
+                .iter()
+                .any(|(clean, _)| clean.starts_with(&drive_prefix));
+            if !has_matching_drive {
+                return Vec::new();
+            }
+        }
+
+        let type_filter = file_type.unwrap_or("All");
+
+        // 제외어 통합: 명시적 exclude_terms + (비-정규식 모드일 때) 검색어 내 "-단어" 토큰
+        let mut all_excludes: Vec<String> = exclude_terms
+            .map(|terms| {
+                terms
+                    .iter()
+                    .map(|t| t.trim().trim_start_matches('-').replace('/', "\\").to_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut include_tokens: Vec<String> = Vec::new();
         let regex = if use_regex {
             RegexBuilder::new(query)
                 .case_insensitive(true)
                 .build()
                 .ok()
         } else {
+            for raw_tok in query.split_whitespace() {
+                if raw_tok.len() > 1 && raw_tok.starts_with('-') {
+                    let ex = raw_tok[1..].replace('/', "\\").to_lowercase();
+                    if !ex.is_empty() && !all_excludes.contains(&ex) {
+                        all_excludes.push(ex);
+                    }
+                } else if !raw_tok.is_empty() {
+                    include_tokens.push(raw_tok.to_lowercase());
+                }
+            }
             None
         };
-        let query_lower = query.to_lowercase();
-        let query_is_ascii = query_lower.is_ascii();
-        let query_bytes = query_lower.as_bytes();
+
+        let single_ascii_token: Option<Vec<u8>> = if !use_regex
+            && include_tokens.len() == 1
+            && include_tokens[0].is_ascii()
+        {
+            Some(include_tokens[0].as_bytes().to_vec())
+        } else {
+            None
+        };
+
         const MAX_MATCHES: usize = 500;
         let found_count = AtomicUsize::new(0);
 
-        let matched_frns: Vec<u64> = store
+        let matches_file_type = |entry: &CompactEntry, name: &str| -> bool {
+            if type_filter == "All" || type_filter.is_empty() {
+                return true;
+            }
+            let is_dir = (entry.flags & FLAG_IS_DIR) != 0;
+            let type_match = if type_filter == "Folder" {
+                is_dir
+            } else if is_dir {
+                false
+            } else {
+                match name.rfind('.') {
+                    Some(idx) if idx > 0 => {
+                        let ext = name[idx + 1..].to_ascii_lowercase();
+                        match type_filter {
+                            "Image" => matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg"),
+                            "Video" => matches!(ext.as_str(), "mp4" | "mkv" | "avi" | "mov" | "webm"),
+                            "Audio" => matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "flac"),
+                            "Archive" => matches!(ext.as_str(), "zip" | "rar" | "7z" | "tar" | "gz"),
+                            "Document" => matches!(
+                                ext.as_str(),
+                                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md"
+                            ),
+                            "Code" => matches!(
+                                ext.as_str(),
+                                "js" | "ts" | "tsx" | "jsx" | "html" | "css" | "json" | "rs" | "py" | "java"
+                            ),
+                            _ => true,
+                        }
+                    }
+                    _ => false,
+                }
+            };
+            if exclude_file_type {
+                !type_match
+            } else {
+                type_match
+            }
+        };
+
+        let matched_paths: Vec<PathBuf> = store
             .entries
             .par_iter()
             .filter_map(|entry| {
                 if found_count.load(Ordering::Relaxed) >= MAX_MATCHES {
                     return None;
                 }
+                let name = store.name_str(entry);
+                if !matches_file_type(entry, name) {
+                    return None;
+                }
+
                 let is_match = if let Some(re) = &regex {
-                    re.is_match(store.name_str(entry))
-                } else if query_is_ascii {
-                    contains_ascii_ignore_case(store.name_bytes(entry), query_bytes)
-                } else if (entry.flags & FLAG_IS_ASCII) != 0 {
-                    // 비-ASCII 검색어는 순수 ASCII 파일명과 절대 일치할 수 없으므로 즉시 스킵
+                    re.is_match(name)
+                } else if let Some(ref single_bytes) = single_ascii_token {
+                    contains_ascii_ignore_case(store.name_bytes(entry), single_bytes)
+                } else if include_tokens.is_empty() {
+                    true
+                } else if (entry.flags & FLAG_IS_ASCII) != 0
+                    && include_tokens.iter().any(|t| !t.is_ascii())
+                {
                     false
                 } else {
-                    store.name_str(entry).to_lowercase().contains(&query_lower)
+                    let name_lower = name.to_lowercase();
+                    include_tokens.iter().all(|tok| name_lower.contains(tok))
                 };
 
-                if is_match && found_count.fetch_add(1, Ordering::Relaxed) < MAX_MATCHES {
-                    return Some(entry.frn);
+                if !is_match {
+                    return None;
+                }
+
+                // 빠른 이름 단위 제외어 체크 (경로 재구성 전 1차 필터)
+                if !all_excludes.is_empty() {
+                    let name_lower = name.to_lowercase();
+                    if all_excludes.iter().any(|ex| name_lower.contains(ex)) {
+                        return None;
+                    }
+                }
+
+                let path = store.reconstruct_path(&self.drive_letter, entry.frn)?;
+                if !normalized_folders.is_empty() || !all_excludes.is_empty() {
+                    let path_lower = path.to_string_lossy().to_lowercase();
+                    if !normalized_folders.is_empty() {
+                        let in_folder = normalized_folders
+                            .iter()
+                            .any(|(clean, prefix)| path_lower.starts_with(prefix) || path_lower == *clean);
+                        if !in_folder {
+                            return None;
+                        }
+                    }
+                    if !all_excludes.is_empty()
+                        && all_excludes.iter().any(|ex| path_lower.contains(ex))
+                    {
+                        return None;
+                    }
+                }
+
+                if found_count.fetch_add(1, Ordering::Relaxed) < MAX_MATCHES {
+                    return Some(path);
                 }
                 None
             })
             .collect();
 
-        matched_frns
-            .into_iter()
-            .filter_map(|frn| store.reconstruct_path(&self.drive_letter, frn))
-            .take(MAX_MATCHES)
-            .collect()
+        matched_paths.into_iter().take(MAX_MATCHES).collect()
     }
 }
