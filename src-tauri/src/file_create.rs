@@ -66,6 +66,11 @@ pub async fn create_shortcut(target_path: String, shortcut_path: String) -> Resu
                 result?;
             }
 
+            crate::activity_log::log_event(
+                "CREATE_SHORTCUT",
+                true,
+                &format!("target=\"{}\" -> shortcut=\"{}\"", target_path, shortcut_path),
+            );
             Ok(shortcut_path)
         }
 
@@ -103,14 +108,29 @@ pub async fn create_office_file(file_path: String, kind: String) -> Result<Strin
         match kind.to_lowercase().as_str() {
             "docx" => {
                 write_zip_entries(&file_path, DOCX_ENTRIES)?;
+                crate::activity_log::log_event(
+                    "CREATE_FILE",
+                    true,
+                    &format!("kind=docx | path=\"{}\"", file_path),
+                );
                 Ok(file_path)
             }
             "xlsx" => {
                 write_zip_entries(&file_path, XLSX_ENTRIES)?;
+                crate::activity_log::log_event(
+                    "CREATE_FILE",
+                    true,
+                    &format!("kind=xlsx | path=\"{}\"", file_path),
+                );
                 Ok(file_path)
             }
             "pptx" => {
                 write_zip_entries(&file_path, PPTX_ENTRIES)?;
+                crate::activity_log::log_event(
+                    "CREATE_FILE",
+                    true,
+                    &format!("kind=pptx | path=\"{}\"", file_path),
+                );
                 Ok(file_path)
             }
             other => Err(format!("Unsupported Office file type: {}", other)),

@@ -23,6 +23,8 @@ mod native_dnd;
 mod onedrive_menu;
 mod marhhub_bridge;
 mod file_create;
+mod excel_preview;
+mod activity_log;
 
 #[derive(serde::Serialize)]
 struct ZipEntry {
@@ -72,6 +74,31 @@ struct AppState {
     mft: Arc<MftIndex>,
 }
 
+static MFT_INDEX_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+fn is_mft_index_enabled_from_config(app: &AppHandle) -> bool {
+    if let Ok(cfg_dir) = app.path().app_config_dir() {
+        let cfg_path = cfg_dir.join("config.json");
+        if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(false) = json.get("searchEnabled").and_then(|v| v.as_bool()) {
+                    return false;
+                }
+                if let Some(false) = json.get("mftIndexEnabled").and_then(|v| v.as_bool()) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[tauri::command]
+fn set_mft_index_config(enabled: bool) {
+    MFT_INDEX_ENABLED.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 앱 데이터 디렉터리에 인덱스 파일 경로를 가져옵니다.
 fn get_index_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -91,6 +118,9 @@ async fn build_mft_index(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<usize, String> {
+    if !MFT_INDEX_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("MFT Index is disabled in Preferences.".to_string());
+    }
     let index_for_build = state.mft.clone();
 
     // build_index는 CPU 집약적이고 동기적인 함수이므로, 비동기 런타임이 차단되지 않도록 별도 스레드에서 실행합니다.
@@ -131,6 +161,9 @@ async fn search_mft(
     exclude_terms: Option<Vec<String>>,
     search_id: Option<u64>,
 ) -> Result<Vec<String>, String> {
+    if !MFT_INDEX_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("MFT Index is disabled in Preferences.".to_string());
+    }
     if let Some(id) = search_id {
         ACTIVE_SEARCH_ID.store(id, std::sync::atomic::Ordering::SeqCst);
     }
@@ -401,9 +434,15 @@ fn read_text_file_content_sync(path: String, encoding: Option<String>) -> Result
 
 #[tauri::command]
 async fn save_text_file_content(path: String, content: String, encoding: Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || save_text_file_content_sync(path, content, encoding))
+    let log_path = path.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || save_text_file_content_sync(path, content, encoding))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(()) => activity_log::log_event("SAVE_FILE", true, &format!("path=\"{}\"", log_path)),
+        Err(e) => activity_log::log_event("SAVE_FILE", false, &format!("path=\"{}\" | error=\"{}\"", log_path, e)),
+    }
+    res
 }
 
 fn save_text_file_content_sync(path: String, content: String, encoding: Option<String>) -> Result<(), String> {
@@ -433,11 +472,27 @@ async fn compress_files(
     password: Option<String>,
     encryption_mode: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let log_paths = paths.clone();
+    let log_dest = target_zip_path.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
         compress_files_sync(window, paths, target_zip_path, method, password, encryption_mode)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let summary = activity_log::format_paths_summary(&log_paths);
+    match &res {
+        Ok(()) => activity_log::log_event(
+            "COMPRESS_ZIP",
+            true,
+            &format!("items={} | dest=\"{}\" | sources={}", log_paths.len(), log_dest, summary),
+        ),
+        Err(e) => activity_log::log_event(
+            "COMPRESS_ZIP",
+            false,
+            &format!("items={} | dest=\"{}\" | error=\"{}\"", log_paths.len(), log_dest, e),
+        ),
+    }
+    res
 }
 
 fn compress_files_sync(
@@ -581,9 +636,24 @@ async fn extract_zip(
     target_dir: String,
     password: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || extract_zip_sync(zip_path, target_dir, password))
+    let log_zip = zip_path.clone();
+    let log_dir = target_dir.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || extract_zip_sync(zip_path, target_dir, password))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(()) => activity_log::log_event(
+            "EXTRACT_ZIP",
+            true,
+            &format!("zip=\"{}\" -> to=\"{}\"", log_zip, log_dir),
+        ),
+        Err(e) => activity_log::log_event(
+            "EXTRACT_ZIP",
+            false,
+            &format!("zip=\"{}\" -> to=\"{}\" | error=\"{}\"", log_zip, log_dir, e),
+        ),
+    }
+    res
 }
 
 fn extract_zip_sync(
@@ -675,11 +745,31 @@ async fn extract_zip_files(
     overwrite: bool,
     password: Option<String>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let log_zip = zip_path.clone();
+    let log_dir = target_dir.clone();
+    let log_count = files.as_ref().map(|f| f.len());
+    let res = tauri::async_runtime::spawn_blocking(move || {
         extract_zip_files_sync(window, zip_path, files, target_dir, overwrite, password)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let count_str = match log_count {
+        Some(n) => format!("items={} | ", n),
+        None => "items=all | ".to_string(),
+    };
+    match &res {
+        Ok(()) => activity_log::log_event(
+            "EXTRACT_ZIP",
+            true,
+            &format!("{}zip=\"{}\" -> to=\"{}\"", count_str, log_zip, log_dir),
+        ),
+        Err(e) => activity_log::log_event(
+            "EXTRACT_ZIP",
+            false,
+            &format!("{}zip=\"{}\" -> to=\"{}\" | error=\"{}\"", count_str, log_zip, log_dir, e),
+        ),
+    }
+    res
 }
 
 fn extract_zip_files_sync(
@@ -857,9 +947,24 @@ async fn open_file(path: String) -> Result<(), String> {
 // 휴지통으로 이동 명령어
 #[tauri::command]
 async fn delete_to_trash(paths: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || trash::delete_all(&paths).map_err(|e| e.to_string()))
+    let log_paths = paths.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || trash::delete_all(&paths).map_err(|e| e.to_string()))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let summary = activity_log::format_paths_summary(&log_paths);
+    match &res {
+        Ok(()) => activity_log::log_event(
+            "DELETE",
+            true,
+            &format!("items={} | trash=true | paths={}", log_paths.len(), summary),
+        ),
+        Err(e) => activity_log::log_event(
+            "DELETE",
+            false,
+            &format!("items={} | paths={} | error=\"{}\"", log_paths.len(), summary, e),
+        ),
+    }
+    res
 }
 
 #[tauri::command]
@@ -1623,9 +1728,12 @@ async fn paste_entries_batch(
     op: String,
 ) -> Result<Vec<String>, String> {
     let is_move = op.eq_ignore_ascii_case("move");
+    let action_name = if is_move { "MOVE" } else { "COPY" };
+    let log_sources = source_paths.clone();
+    let log_target_dir = target_dir.clone();
     let target_dir_clone = target_dir.clone();
 
-    let (created_paths, moved_sources) = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<String>, Vec<String>), String> {
+    let batch_res = tauri::async_runtime::spawn_blocking(move || -> Result<(Vec<String>, Vec<String>), String> {
         let target_path = PathBuf::from(&target_dir_clone);
         let norm_target = target_dir_clone
             .replace('/', "\\")
@@ -1697,7 +1805,40 @@ async fn paste_entries_batch(
         Ok((created, moved))
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
+
+    let (created_paths, moved_sources) = match batch_res {
+        Ok(pair) => {
+            if !pair.0.is_empty() {
+                activity_log::log_event(
+                    action_name,
+                    true,
+                    &format!(
+                        "items={} | target_dir=\"{}\" | from={} -> to={}",
+                        pair.0.len(),
+                        log_target_dir,
+                        activity_log::format_paths_summary(&log_sources),
+                        activity_log::format_paths_summary(&pair.0)
+                    ),
+                );
+            }
+            pair
+        }
+        Err(e) => {
+            activity_log::log_event(
+                action_name,
+                false,
+                &format!(
+                    "items={} | target_dir=\"{}\" | from={} | error=\"{}\"",
+                    log_sources.len(),
+                    log_target_dir,
+                    activity_log::format_paths_summary(&log_sources),
+                    e
+                ),
+            );
+            return Err(e);
+        }
+    };
 
     if !created_paths.is_empty() || !moved_sources.is_empty() {
         let _ = notify_shell_change(
@@ -2865,8 +3006,8 @@ fn try_forward_to_running_instance() -> bool {
             .collect()
     };
 
-    let class_name = encode_wide("com.marho-soft.mhzipy-sic");
-    let window_name = encode_wide("com.marho-soft.mhzipy-siw");
+    let class_name = encode_wide("com.marh-sw.mhzipy-sic");
+    let window_name = encode_wide("com.marh-sw.mhzipy-siw");
 
     unsafe {
         let hwnd = FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR(window_name.as_ptr()));
@@ -4042,6 +4183,167 @@ fn open_preferences_window(app: AppHandle) {
                 focus_webview_window(&win);
             }
             Err(e) => eprintln!("Failed to open Preferences window: {}", e),
+        }
+    });
+}
+
+fn active_excel_window_slot() -> &'static std::sync::Mutex<Option<String>> {
+    static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<String>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExcelOpenFilePayload {
+    file_path: String,
+    title: String,
+}
+
+#[tauri::command]
+fn open_excel_preview_window(
+    app: AppHandle,
+    file_path: String,
+    title: Option<String>,
+    force_new_window: Option<bool>,
+) {
+    let clean_path = file_path.trim().trim_matches('"').to_string();
+    if clean_path.is_empty() {
+        return;
+    }
+    let force_new = force_new_window.unwrap_or(false);
+
+    let display_title = match title {
+        Some(t) if !t.is_empty() => t,
+        _ => Path::new(&clean_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Excel Preview".to_string()),
+    };
+
+    // force_new가 false이면 기존 활성 Excel Preview 창에 새 파일 탭으로 추가
+    if !force_new {
+        if let Ok(active_guard) = active_excel_window_slot().lock() {
+            if let Some(ref existing_label) = *active_guard {
+                if let Some(existing_win) = app.get_webview_window(existing_label) {
+                    focus_webview_window(&existing_win);
+                    let _ = existing_win.emit(
+                        "excel-open-file",
+                        ExcelOpenFilePayload {
+                            file_path: clean_path,
+                            title: display_title,
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    let window_label = format!(
+        "excel-viewer-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+
+    if let Ok(mut active_guard) = active_excel_window_slot().lock() {
+        if !force_new || active_guard.is_none() {
+            *active_guard = Some(window_label.clone());
+        }
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let escaped_path = clean_path.replace('\\', "\\\\").replace('\'', "\\'");
+        let init_script = format!(
+            "window.__INITIAL_VIEW__ = 'excel-viewer'; window.__INITIAL_FILE_PATH__ = '{}';",
+            escaped_path
+        );
+        let query = format!(
+            "index.html?view=excel-viewer&filePath={}&title={}",
+            urlencoding::encode(&clean_path),
+            urlencoding::encode(&display_title)
+        );
+
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &window_label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
+        )
+        .initialization_script(&init_script)
+        .title(format!("{} — MHZipy Excel Preview", display_title))
+        .inner_size(1160.0, 760.0)
+        .min_inner_size(640.0, 440.0)
+        .decorations(false)
+        .resizable(true)
+        .center()
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                icon::apply_window_icon_by_kind(&win, "excel");
+                focus_webview_window(&win);
+            }
+            Err(e) => eprintln!("Failed to open Excel Preview window: {}", e),
+        }
+    });
+}
+
+#[tauri::command]
+fn open_empty_excel_viewer_window(app: AppHandle, force_new_window: Option<bool>) {
+    let force_new = force_new_window.unwrap_or(false);
+
+    if !force_new {
+        if let Ok(active_guard) = active_excel_window_slot().lock() {
+            if let Some(ref existing_label) = *active_guard {
+                if let Some(existing_win) = app.get_webview_window(existing_label) {
+                    focus_webview_window(&existing_win);
+                    return;
+                }
+            }
+        }
+    }
+
+    let window_label = format!(
+        "excel-viewer-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+
+    if let Ok(mut active_guard) = active_excel_window_slot().lock() {
+        if !force_new || active_guard.is_none() {
+            *active_guard = Some(window_label.clone());
+        }
+    }
+
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let init_script = "window.__INITIAL_VIEW__ = 'excel-viewer'; window.__INITIAL_FILE_PATH__ = '';";
+        match tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            &window_label,
+            tauri::WebviewUrl::App(std::path::PathBuf::from("index.html?view=excel-viewer")),
+        )
+        .initialization_script(init_script)
+        .title("MHZipy Excel Preview")
+        .inner_size(1160.0, 760.0)
+        .min_inner_size(640.0, 440.0)
+        .decorations(false)
+        .resizable(true)
+        .center()
+        .visible(true)
+        .focused(true)
+        .build()
+        {
+            Ok(win) => {
+                icon::apply_window_icon_by_kind(&win, "excel");
+                focus_webview_window(&win);
+            }
+            Err(e) => eprintln!("Failed to open empty Excel Preview window: {}", e),
         }
     });
 }
@@ -6978,12 +7280,97 @@ async fn launch_external_app(
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+/// 첫 업데이트 시 구 앱 식별자(`com.marho-soft.mhzipy`)의 설정·인덱스·WebView2 데이터를
+/// 신규 폴더(`com.marh-sw.mhzipy`)로 1회 안전하게 마이그레이션합니다.
+/// WebView2가 초기화되기 전에 실행되어야 `Local Storage` / `IndexedDB` 파일이 잠기지 않고 복사됩니다.
+#[cfg(target_os = "windows")]
+fn migrate_legacy_app_data() {
+    const OLD_ID: &str = "com.marho-soft.mhzipy";
+    const NEW_ID: &str = "com.marh-sw.mhzipy";
+    const MARKER: &str = ".migrated_from_marho_soft";
+
+    fn copy_dir_missing_recursive(src: &std::path::Path, dst: &std::path::Path) {
+        if !src.is_dir() {
+            return;
+        }
+        if std::fs::create_dir_all(dst).is_err() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(src) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if src_path.is_dir() {
+                copy_dir_missing_recursive(&src_path, &dst_path);
+            } else if src_path.is_file() && !dst_path.exists() {
+                let _ = std::fs::copy(&src_path, &dst_path);
+            }
+        }
+    }
+
+    // 1. Roaming AppData (%APPDATA%): config.json, ps_manager.json, mft_index.bin 등
+    if let Ok(app_data) = std::env::var("APPDATA") {
+        let old_dir = std::path::PathBuf::from(&app_data).join(OLD_ID);
+        let new_dir = std::path::PathBuf::from(&app_data).join(NEW_ID);
+        let marker_path = new_dir.join(MARKER);
+
+        if old_dir.is_dir() && !marker_path.exists() {
+            copy_dir_missing_recursive(&old_dir, &new_dir);
+            let _ = std::fs::write(&marker_path, "migrated");
+        }
+    }
+
+    // 2. Local AppData (%LOCALAPPDATA%): WebView2 Local Storage / IndexedDB 및 로컬 설정
+    // (Quick Access, 검색 프리셋, Markdown Editor 세션/규칙, PDFViewerDB 등 보존)
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let old_dir = std::path::PathBuf::from(&local_app_data).join(OLD_ID);
+        let new_dir = std::path::PathBuf::from(&local_app_data).join(NEW_ID);
+        let marker_path = new_dir.join(MARKER);
+
+        if old_dir.is_dir() && !marker_path.exists() {
+            let _ = std::fs::create_dir_all(&new_dir);
+
+            // 최상위 파일 복사 (예: 구 config.json 등)
+            if let Ok(entries) = std::fs::read_dir(&old_dir) {
+                for entry in entries.flatten() {
+                    let src_path = entry.path();
+                    if src_path.is_file() {
+                        let dst_path = new_dir.join(entry.file_name());
+                        if !dst_path.exists() {
+                            let _ = std::fs::copy(&src_path, &dst_path);
+                        }
+                    }
+                }
+            }
+
+            // WebView2 프로필에서 캐시를 제외한 사용자 데이터만 선별 복사
+            let old_default = old_dir.join("EBWebView").join("Default");
+            let new_default = new_dir.join("EBWebView").join("Default");
+            if old_default.is_dir() && !new_default.exists() {
+                for sub in ["Local Storage", "IndexedDB"] {
+                    let src_sub = old_default.join(sub);
+                    if src_sub.is_dir() {
+                        copy_dir_missing_recursive(&src_sub, &new_default.join(sub));
+                    }
+                }
+            }
+
+            let _ = std::fs::write(&marker_path, "migrated");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
     if try_forward_to_running_instance() {
         std::process::exit(0);
     }
+
+    #[cfg(target_os = "windows")]
+    migrate_legacy_app_data();
 
     tauri::Builder::default()
         // single-instance 플러그인: 반드시 최우선으로 등록하여 두 번째 프로세스가 즉시 인자만 전달하고 종료되도록 함
@@ -7018,6 +7405,8 @@ pub fn run() {
                 .unwrap()
         })
         .setup(|app| {
+            activity_log::init_from_app(app.handle());
+
             #[cfg(target_os = "windows")]
             allow_single_instance_uipi();
 
@@ -7127,37 +7516,46 @@ pub fn run() {
                 mft: Arc::new(MftIndex::new("C:".to_string())),
             };
 
-            // 앱 시작 시 인덱스 로드 및 모니터링 시작
-            let index_clone = state.mft.clone();
-            let app_handle = app.handle().clone();
-            let index_path =
-                get_index_path(&app_handle).expect("Failed to get index path on setup");
+            let mft_enabled = is_mft_index_enabled_from_config(app.handle());
+            MFT_INDEX_ENABLED.store(mft_enabled, std::sync::atomic::Ordering::SeqCst);
 
-            // 파일 로드는 I/O 작업이므로 별도 스레드에서 처리
-            std::thread::spawn(move || {
-                if index_path.exists() {
-                    println!("Loading existing index from disk...");
-                    if let Ok((next_usn, journal_id)) = index_clone.load_from_disk(&index_path) {
-                        println!("Index loaded successfully. Starting USN journal monitoring...");
+            // 앱 시작 시 인덱스 로드 및 모니터링 시작 (Preferences에서 활성화된 경우에만 실행)
+            if mft_enabled {
+                let index_clone = state.mft.clone();
+                let app_handle = app.handle().clone();
+                let index_path =
+                    get_index_path(&app_handle).expect("Failed to get index path on setup");
 
-                        // 모니터링 스레드 시작
-                        let monitor_index = index_clone.clone();
-                        let monitor_app_handle = app_handle.clone();
-                        std::thread::spawn(move || {
-                            monitor_index.monitor(next_usn, journal_id, move |changes| {
-                                let _ = monitor_app_handle.emit("file-changes", changes);
+                // 파일 로드는 I/O 작업이므로 별도 스레드에서 처리
+                std::thread::spawn(move || {
+                    if index_path.exists() {
+                        println!("Loading existing index from disk...");
+                        if let Ok((next_usn, journal_id)) = index_clone.load_from_disk(&index_path) {
+                            println!("Index loaded successfully. Starting USN journal monitoring...");
+
+                            // 모니터링 스레드 시작
+                            let monitor_index = index_clone.clone();
+                            let monitor_app_handle = app_handle.clone();
+                            std::thread::spawn(move || {
+                                monitor_index.monitor(next_usn, journal_id, move |changes| {
+                                    if MFT_INDEX_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+                                        let _ = monitor_app_handle.emit("file-changes", changes);
+                                    }
+                                });
                             });
-                        });
 
-                        // 프론트엔드에 로드 완료 이벤트 전송
-                        let _ = app_handle.emit("index-ready", true);
+                            // 프론트엔드에 로드 완료 이벤트 전송
+                            let _ = app_handle.emit("index-ready", true);
+                        } else {
+                            println!("Failed to load index file. Please re-index manually.");
+                        }
                     } else {
-                        println!("Failed to load index file. Please re-index manually.");
+                        println!("No index file found. Please build the index.");
                     }
-                } else {
-                    println!("No index file found. Please build the index.");
-                }
-            });
+                });
+            } else {
+                println!("MFT Index is disabled in Preferences. Skipping index load and USN monitoring.");
+            }
 
             app.manage(state);
             Ok(())
@@ -7247,6 +7645,7 @@ pub fn run() {
             open_file,
             build_mft_index,
             search_mft,
+            set_mft_index_config,
             delete_to_trash,
             get_available_drives,
             read_directory,
@@ -7317,7 +7716,13 @@ pub fn run() {
             marhhub_bridge::marhhub_lookup_folder_provenance,
             marhhub_bridge::marhhub_list_project_spaces,
             file_create::create_shortcut,
-            file_create::create_office_file
+            file_create::create_office_file,
+            excel_preview::get_excel_sheet_data,
+            open_excel_preview_window,
+            open_empty_excel_viewer_window,
+            activity_log::write_activity_log,
+            activity_log::set_activity_log_config,
+            activity_log::get_default_activity_log_dir
         ])
         // .invoke_handler(tauri::generate_handler![greet])
         .run(tauri::generate_context!())

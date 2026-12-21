@@ -69,6 +69,7 @@ export interface ToolbarProps {
 
   // View Switcher
   currentView: 'folder' | 'search';
+  searchEnabled?: boolean;
   onToggleView: (view: 'folder' | 'search') => void;
 }
 
@@ -114,6 +115,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onOpenPdfViewer,
   onOpenMarkdownEditor,
   currentView,
+  searchEnabled = true,
   onToggleView,
 }) => {
   const { t } = useTranslation();
@@ -914,26 +916,28 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <div className="mhz-toolbar-divider" />
 
         {/* Folder / Search Button Switcher */}
-        <div className="tb-view-switch">
-          <button
-            type="button"
-            className={`tb-view-option ${currentView === 'folder' ? 'active' : ''}`}
-            onClick={() => onToggleView('folder')}
-            title={t('menu.folderView', 'Folder View')}
-          >
-            <Folder size={13} />
-            <span>{t('menu.folderView', 'Folder')}</span>
-          </button>
-          <button
-            type="button"
-            className={`tb-view-option ${currentView === 'search' ? 'active' : ''}`}
-            onClick={() => onToggleView('search')}
-            title={t('menu.search', 'Search')}
-          >
-            <Search size={13} />
-            <span>{t('menu.search', 'Search')}</span>
-          </button>
-        </div>
+        {searchEnabled && (
+          <div className="tb-view-switch">
+            <button
+              type="button"
+              className={`tb-view-option ${currentView === 'folder' ? 'active' : ''}`}
+              onClick={() => onToggleView('folder')}
+              title={t('menu.folderView', 'Folder View')}
+            >
+              <Folder size={13} />
+              <span>{t('menu.folderView', 'Folder')}</span>
+            </button>
+            <button
+              type="button"
+              className={`tb-view-option ${currentView === 'search' ? 'active' : ''}`}
+              onClick={() => onToggleView('search')}
+              title={t('menu.search', 'Search')}
+            >
+              <Search size={13} />
+              <span>{t('menu.search', 'Search')}</span>
+            </button>
+          </div>
+        )}
 
         {/* Window Controls: 바로 옆에 확대/원래사이즈 토글 및 Close(트레이) 버튼 배치 */}
         <div className="mhz-window-controls">

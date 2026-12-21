@@ -11,6 +11,7 @@ import { registerMarhHubProjectFolder } from "./MarhHubBridge";
 import FileList from "./FileList";
 import SearchView from "../SearchView/SearchView";
 import { deleteFiles, pasteFiles, checkPathPermission } from '../command/fileOperations';
+import { logActivity } from '../utils/activityLog';
 import MessageDialog from "../common/MessageDialog";
 import ConfirmDialog from "../common/ConfirmDialog";
 import { WebFolderItem, WebFolderEditModal } from "../WebFolder/WebFolderModals";
@@ -55,8 +56,8 @@ export interface FileExplorerRef {
 }
 
 interface FileExplorerProps {
-  config: { defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] };
-  onSaveConfig: (updates: Partial<{ defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] }>) => void;
+  config: { defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; useMarkdownEditor?: boolean; useExcelViewer?: boolean; useZipViewer?: boolean; searchEnabled?: boolean; mftIndexEnabled?: boolean; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] };
+  onSaveConfig: (updates: Partial<{ defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; useMarkdownEditor?: boolean; useExcelViewer?: boolean; useZipViewer?: boolean; searchEnabled?: boolean; mftIndexEnabled?: boolean; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] }>) => void;
   currentView: 'folder' | 'search';
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
@@ -976,6 +977,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       if (oldPath.toLowerCase() !== newPath.toLowerCase()) {
         await rename(oldPath, newPath);
+        logActivity('RENAME_FOLDER', `from="${oldPath}" -> to="${newPath}"`);
         triggerRefresh({ treePaths: [getParentNormPath(oldPath)] });
       }
     } catch (error) {
@@ -1100,6 +1102,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       const newPath = await join(parentPath, newName);
       await mkdir(newPath);
+      logActivity('CREATE_FOLDER', `path="${newPath}"`);
       triggerRefresh({ treePaths: [parentPath] });
     } catch (error) {
       console.error('Failed to create folder:', error);
@@ -1385,7 +1388,10 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     triggerRefresh({ treePaths: cur ? [cur] : undefined, skipList: true });
   }, [triggerRefresh]);
 
-  const searchViewElement = (
+  const isSearchEnabled = config.searchEnabled !== false;
+  const isMftIndexEnabled = isSearchEnabled && config.mftIndexEnabled !== false;
+
+  const searchViewElement = isSearchEnabled ? (
     <div style={{ display: currentView === 'search' ? 'flex' : 'none', flex: 1, minHeight: 0, width: '100%', flexDirection: 'column' }}>
       <SearchView
         searchQuery={searchQuery || ''}
@@ -1409,18 +1415,22 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         usePdfWorker={config.usePdfWorker}
         useImageViewer={config.useImageViewer}
         useVideoPlayer={config.useVideoPlayer}
+        useMarkdownEditor={config.useMarkdownEditor}
+        useExcelViewer={config.useExcelViewer}
+        useZipViewer={config.useZipViewer}
+        mftIndexEnabled={isMftIndexEnabled}
         recentOpenedFolders={config.recentOpenedFolders}
         pdfExportPath={pdfExportPath}
       />
     </div>
-  );
+  ) : null;
 
   const canPasteVisible = (!!clipboard && clipboard.paths.length > 0) || hasSystemClipboardFiles;
 
   return (
     <>
       {searchViewElement}
-      <div className="mhz-explorer" style={{ display: currentView === 'search' ? 'none' : 'flex' }}>
+      <div className="mhz-explorer" style={{ display: isSearchEnabled && currentView === 'search' ? 'none' : 'flex' }}>
         <aside className="mhz-explorer__tree" style={{ width: sidebarWidth, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <div
             ref={quickAccessRef}
@@ -2026,6 +2036,9 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
             usePdfWorker={config.usePdfWorker}
             useImageViewer={config.useImageViewer}
             useVideoPlayer={config.useVideoPlayer}
+            useMarkdownEditor={config.useMarkdownEditor}
+            useExcelViewer={config.useExcelViewer}
+            useZipViewer={config.useZipViewer}
             pdfExportPath={pdfExportPath}
             onSetDefault={handleSetDefault}
             onAddToQuickAccess={handleAddToQuickAccess}

@@ -315,3 +315,99 @@
   color: #ef4444;
   background-color: rgba(239, 68, 68, 0.1);
 }
+
+.pref-apps-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pref-apps-bulk {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pref-apps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pref-app-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  background-color: #151f33;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+}
+
+.pref-app-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pref-app-icon {
+  font-size: 1.25rem;
+  flex-shrink: 0;
+}
+
+.pref-app-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.pref-app-exts {
+  font-size: 0.74rem;
+  color: #94a3b8;
+  font-family: Consolas, "Cascadia Mono", monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pref-app-toggle {
+  display: inline-flex;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: #0b1120;
+  flex-shrink: 0;
+}
+
+.pref-app-toggle-btn {
+  padding: 5px 10px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s;
+  white-space: nowrap;
+}
+
+.pref-app-toggle-btn:hover {
+  color: #e2e8f0;
+}
+
+.pref-app-toggle-btn.active-builtin {
+  background-color: #0284c7;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.pref-app-toggle-btn.active-system {
+  background-color: #475569;
+  color: #ffffff;
+  font-weight: 700;
+}

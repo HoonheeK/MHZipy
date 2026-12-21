@@ -17,6 +17,18 @@
     "licenseCode": "License Code",
     "general": "General",
     "folder": "Folder",
+    "apps": "Apps",
+    "appsTitle": "Double-Click File Open Action",
+    "appsDesc": "Choose whether each file type opens in MHZipy Built-in App or Windows Default App when double-clicked.",
+    "allBuiltIn": "All Built-in",
+    "allWindowsDefault": "All Windows Default",
+    "windowsDefault": "Windows Default",
+    "appPdf": "PDF Documents",
+    "appImage": "Images",
+    "appVideo": "Videos",
+    "appMarkdown": "Markdown & Text",
+    "appExcel": "Excel & Spreadsheets",
+    "appZip": "ZIP Archives",
     "language": "Language",
     "lang_ar": "Arabic",
     "lang_de_AT": "Austrian",
@@ -62,7 +74,10 @@
     "cancel": "Cancel",
     "saveChanges": "Save Changes",
     "checkOnStartup": "Check for updates on startup",
-    "disableUpdateCheck": "Do not check on startup"
+    "disableUpdateCheck": "Do not check on startup",
+    "searchEnable": "Enable Search Feature (Global File Search)",
+    "mftIndexEnable": "Enable MFT Index (Instant Search - Requires Administrator)",
+    "mftIndexDesc": "Uncheck MFT Index to run without Administrator privileges (Instant Search & NTFS MFT indexing will be disabled; Standard folder search remains available). Uncheck Search to hide the Search view completely."
   },
   "columns": {
     "name": "Name",
@@ -168,6 +183,7 @@
     "compress": "Compress",
     "openInNewWindow": "Open in New Window",
     "openInExplorer": "Open in File Explorer",
+    "openWithWindowsApp": "Open with Windows App",
     "extractHere": "Extract Here",
     "create": "Create",
     "createSubFolder": "Folder",
@@ -222,7 +238,8 @@
     "pressSearchHint": "Enter a query and click Search (or press Enter)",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "MFT Index is disabled in Preferences."
   },
   "viewer": {
     "minimize": "Minimize",

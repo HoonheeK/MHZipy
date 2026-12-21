@@ -8,12 +8,14 @@ import { open } from '@tauri-apps/plugin-dialog';
 import ErrorDialog from './ErrorDialog';
 import { basename, dirname, join } from '@tauri-apps/api/path';
 import { checkPathPermission } from '../command/fileOperations';
+import { logActivity } from '../utils/activityLog';
 import { openPdfInWindow } from '../PDFViewer/PDFViewer';
 import { PdfMergeDialog } from '../PDFViewer/PdfMergeDialog';
 import { openMarkdownInWindow } from '../MarkdownEditor/openMarkdownInWindow';
 import { openImageInWindow } from '../ImageViewer/openImageInWindow';
 import { openVideoInWindow } from '../VideoPlayer/openVideoInWindow';
 import { openZipInWindow } from '../ZipViewer/openZipInWindow';
+import { openExcelInWindow, isExcelPreviewableFile } from '../ExcelViewer/openExcelInWindow';
 import { openPropertiesWindow } from '../PropertiesDialog/openPropertiesWindow';
 import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
 import { openPowerShellManagerWindow } from '../PowerShellManager/openPowerShellManagerWindow';
@@ -94,6 +96,9 @@ interface FileListProps {
   usePdfWorker?: boolean;
   useImageViewer?: boolean;
   useVideoPlayer?: boolean;
+  useMarkdownEditor?: boolean;
+  useExcelViewer?: boolean;
+  useZipViewer?: boolean;
   pdfExportPath?: string;
   onSetDefault?: (path: string) => void;
   onAddToQuickAccess?: (paths: string | string[]) => void;
@@ -163,6 +168,9 @@ const FileList = memo(function FileList({
   usePdfWorker = true,
   useImageViewer = true,
   useVideoPlayer = true,
+  useMarkdownEditor = true,
+  useExcelViewer = false,
+  useZipViewer = true,
   pdfExportPath,
   onSetDefault,
   onAddToQuickAccess,
@@ -1283,9 +1291,13 @@ const FileList = memo(function FileList({
         }
         suppressWatcherUntilRef.current = Date.now() + 600;
         await rename(oldPath, newPath);
+        const renamedItem = files.find(f => f.path === oldPath);
+        logActivity(
+          renamedItem?.isDirectory ? 'RENAME_FOLDER' : 'RENAME_FILE',
+          `from="${oldPath}" -> to="${newPath}"`
+        );
         onSelectFiles(new Set([newPath]));
         setVersion(v => v + 1);
-        const renamedItem = files.find(f => f.path === oldPath);
         if (renamedItem?.isDirectory && onRefresh) onRefresh();
       }
     } catch (error) {
@@ -1325,6 +1337,7 @@ const FileList = memo(function FileList({
       const newPath = await join(path, newName);
       suppressWatcherUntilRef.current = Date.now() + 600;
       await mkdir(newPath);
+      logActivity('CREATE_FOLDER', `path="${newPath}"`);
       const newFolderData: FileData = {
         name: newName,
         path: newPath,
@@ -1374,6 +1387,7 @@ const FileList = memo(function FileList({
       const newPath = await join(path, newName);
       suppressWatcherUntilRef.current = Date.now() + 600;
       await writeTextFile(newPath, '');
+      logActivity('CREATE_FILE', `kind=${extension} | path="${newPath}"`);
       const newFileData: FileData = {
         name: newName,
         path: newPath,
@@ -1911,7 +1925,7 @@ const FileList = memo(function FileList({
       onNavigate(file.path);
       return;
     }
-    if (file.name.toLowerCase().endsWith('.zip')) {
+    if (file.name.toLowerCase().endsWith('.zip') && useZipViewer) {
       await openWithBuiltInAppChecked('zip', file.path, file.name, file);
     } else if (file.name.toLowerCase().endsWith('.pdf') && usePdfWorker) {
       await openWithBuiltInAppChecked('pdf', file.path, file.name, file);
@@ -1919,7 +1933,9 @@ const FileList = memo(function FileList({
       await openWithBuiltInAppChecked('image', file.path, file.name, file);
     } else if (isVideoFile(file.name) && useVideoPlayer) {
       await openWithBuiltInAppChecked('video', file.path, file.name, file);
-    } else if (isMarkdownOrText(file.name)) {
+    } else if (isExcelPreviewableFile(file.name) && useExcelViewer) {
+      await openExcelInWindow({ path: file.path, name: file.name });
+    } else if (isMarkdownOrText(file.name) && useMarkdownEditor) {
       await openWithBuiltInAppChecked('markdown', file.path, file.name, file);
     } else {
       setOpeningFiles(prev => {
@@ -1952,7 +1968,7 @@ const FileList = memo(function FileList({
     }
     for (const item of items) {
       if (item.isDirectory) continue;
-      if (item.name.toLowerCase().endsWith('.zip')) {
+      if (item.name.toLowerCase().endsWith('.zip') && useZipViewer) {
         await openWithBuiltInAppChecked('zip', item.path, item.name, item);
       } else if (item.name.toLowerCase().endsWith('.pdf') && usePdfWorker) {
         await openWithBuiltInAppChecked('pdf', item.path, item.name, item);
@@ -1960,7 +1976,9 @@ const FileList = memo(function FileList({
         await openWithBuiltInAppChecked('image', item.path, item.name, item);
       } else if (isVideoFile(item.name) && useVideoPlayer) {
         await openWithBuiltInAppChecked('video', item.path, item.name, item);
-      } else if (isMarkdownOrText(item.name)) {
+      } else if (isExcelPreviewableFile(item.name) && useExcelViewer) {
+        await openExcelInWindow({ path: item.path, name: item.name });
+      } else if (isMarkdownOrText(item.name) && useMarkdownEditor) {
         await openWithBuiltInAppChecked('markdown', item.path, item.name, item);
       } else {
         setOpeningFiles(prev => {
@@ -3373,6 +3391,23 @@ const FileList = memo(function FileList({
                     </div>
                   );
                 }
+                if (isExcelPreviewableFile(fileName)) {
+                  return (
+                    <div
+                      className="context-menu-item"
+                      onClick={async (e) => {
+                        const forceNewWindow = e.shiftKey;
+                        setContextMenu(null);
+                        if (!(await ensureFilesExist([firstPath]))) return;
+                        await openExcelInWindow({ path: firstPath, name: fileName }, { forceNewWindow });
+                      }}
+                      title="Click: Open in Excel Preview tab / Shift+Click: Open in New Window"
+                      style={{ padding: '2px 10px' }}
+                    >
+                      <span>📊 Excel Preview</span>
+                    </div>
+                  );
+                }
                 return null;
               })()}
               {selectedFiles.size >= 2 && Array.from(selectedFiles).every(p => {
@@ -3573,6 +3608,20 @@ const FileList = memo(function FileList({
                           onClick={async () => {
                             setBuiltInAppMenuOpen(false);
                             setContextMenu(null);
+                            if (!(await ensureFilesExist([firstPath]))) return;
+                            await openExcelInWindow({ path: firstPath, name: fileName });
+                          }}
+                        >
+                          <span>📊 Excel Preview (DataGrid)</span>
+                          {isExcelPreviewableFile(fileName) && <span style={badgeStyle}>Match</span>}
+                        </div>
+
+                        <div
+                          className="context-menu-item"
+                          style={{ padding: '4px 10px' }}
+                          onClick={async () => {
+                            setBuiltInAppMenuOpen(false);
+                            setContextMenu(null);
                             await openWithBuiltInAppChecked('powershell', firstPath, fileName, fileData);
                           }}
                         >
@@ -3696,6 +3745,29 @@ const FileList = memo(function FileList({
                       </div>,
                       document.body
                     )}
+                  </div>
+                );
+              })()}
+              {selectedFiles.size === 1 && (() => {
+                const firstPath = Array.from(selectedFiles)[0];
+                const fileData = sortedFiles.find(f => f.path === firstPath) || filesOverride?.find(f => f.path === firstPath);
+                if (fileData?.isDirectory) return null;
+                return (
+                  <div
+                    className="context-menu-item"
+                    onClick={async () => {
+                      setBuiltInAppMenuOpen(false);
+                      setContextMenu(null);
+                      if (!(await ensureFilesExist([firstPath]))) return;
+                      try {
+                        await invoke('open_file', { path: firstPath });
+                      } catch (err) {
+                        console.error(err);
+                      }
+                    }}
+                    style={{ padding: '2px 10px' }}
+                  >
+                    <span>🖥️ {t('contextMenu.openWithWindowsApp', { defaultValue: 'Open with Windows App' })}</span>
                   </div>
                 );
               })()}

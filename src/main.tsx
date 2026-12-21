@@ -10,6 +10,7 @@ const ZipViewer = lazy(() => import("./ZipViewer/ZipViewer"));
 const PropertiesWindow = lazy(() => import("./PropertiesDialog/PropertiesWindow"));
 const PowerShellManager = lazy(() => import("./PowerShellManager/PowerShellManager"));
 const PreferenceWindow = lazy(() => import("./Menu/PreferenceWindow"));
+const ExcelViewer = lazy(() => import("./ExcelViewer/ExcelViewer"));
 
 const params = new URLSearchParams(window.location.search);
 const view = params.get('view') || (window as any).__INITIAL_VIEW__;
@@ -20,6 +21,7 @@ const isZipViewer = view === 'zip-viewer';
 const isPropertiesWindow = view === 'properties';
 const isPowerShellManager = view === 'powershell-manager';
 const isPreferencesWindow = view === 'preferences';
+const isExcelViewer = view === 'excel-viewer';
 const propertiesPaths: string[] = (() => {
   if (Array.isArray((window as any).__INITIAL_PROPERTIES_PATHS__)) {
     return (window as any).__INITIAL_PROPERTIES_PATHS__;
@@ -63,6 +65,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         />
       ) : isPreferencesWindow ? (
         <PreferenceWindow />
+      ) : isExcelViewer ? (
+        <ExcelViewer initialFilePath={filePath} />
       ) : (
         <App />
       )}

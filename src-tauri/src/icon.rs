@@ -319,6 +319,7 @@ const ICON_VIDEO_PNG: &[u8] = include_bytes!("../icons/file-types/video.png");
 const ICON_AUDIO_PNG: &[u8] = include_bytes!("../icons/file-types/audio.png");
 const ICON_ZIP_PNG: &[u8] = include_bytes!("../icons/file-types/zip.png");
 const ICON_PS1_PNG: &[u8] = include_bytes!("../icons/file-types/ps1.png");
+const ICON_EXCEL_PNG: &[u8] = include_bytes!("../icons/file-types/excel.png");
 
 fn decode_png_to_tauri_icon(png_bytes: &[u8]) -> Option<tauri::image::Image<'static>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
@@ -362,6 +363,7 @@ pub fn get_window_icon_by_kind(kind: &str) -> Option<tauri::image::Image<'static
         "audio" => ICON_AUDIO_PNG,
         "zip" => ICON_ZIP_PNG,
         "ps1" | "powershell" => ICON_PS1_PNG,
+        "excel" | "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "csv" | "tsv" => ICON_EXCEL_PNG,
         _ => return None,
     };
 
@@ -386,6 +388,7 @@ pub fn icon_kind_for_path(path: &str) -> Option<&'static str> {
         "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" => Some("audio"),
         "zip" => Some("zip"),
         "ps1" => Some("ps1"),
+        "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" | "csv" | "tsv" => Some("excel"),
         _ => None,
     }
 }

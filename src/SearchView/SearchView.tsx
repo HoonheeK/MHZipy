@@ -30,6 +30,10 @@ interface SearchViewProps {
   usePdfWorker?: boolean;
   useImageViewer?: boolean;
   useVideoPlayer?: boolean;
+  useMarkdownEditor?: boolean;
+  useExcelViewer?: boolean;
+  useZipViewer?: boolean;
+  mftIndexEnabled?: boolean;
   pdfExportPath?: string;
   onSearchChange?: (query: string) => void;
 }
@@ -153,10 +157,15 @@ const SearchView = memo(function SearchView({
   usePdfWorker,
   useImageViewer,
   useVideoPlayer,
+  useMarkdownEditor,
+  useExcelViewer,
+  useZipViewer,
+  mftIndexEnabled = true,
   pdfExportPath,
   onSearchChange
 }: SearchViewProps) {
   const { t } = useTranslation();
+  const canUseMftIndex = mftIndexEnabled !== false;
   const [results, setResults] = useState<FileData[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchStopped, setSearchStopped] = useState(false);
@@ -212,7 +221,16 @@ const SearchView = memo(function SearchView({
   const [isIndexing, setIsIndexing] = useState(false);
   const [isIndexReady, setIsIndexReady] = useState(false); // 인덱스 준비 상태
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
-  const [searchMode, setSearchMode] = useState<'index' | 'directory'>(searchConfig?.searchMode || 'directory');
+  const [searchMode, setSearchMode] = useState<'index' | 'directory'>(
+    canUseMftIndex ? (searchConfig?.searchMode || 'directory') : 'directory'
+  );
+
+  // MFT Index 옵션이 비활성화되면 즉시 Standard(directory) 모드로 강제 전환
+  useEffect(() => {
+    if (!canUseMftIndex && searchMode === 'index') {
+      setSearchMode('directory');
+    }
+  }, [canUseMftIndex, searchMode]);
   const [directorySearchPaths, setDirectorySearchPaths] = useState<Set<string>>(new Set(searchConfig?.directorySearchPaths || quickAccess));
   const [isFolderSelectOpen, setIsFolderSelectOpen] = useState(false);
   const folderSelectRef = useRef<HTMLDivElement>(null);
@@ -289,7 +307,10 @@ const SearchView = memo(function SearchView({
     const nextExcludeQuery = preset.excludeQuery || '';
     const nextDateAfter = preset.dateAfter || '';
     const nextDateBefore = preset.dateBefore || '';
-    const nextSearchMode = preset.searchMode || 'directory';
+    const nextSearchMode: 'index' | 'directory' =
+      !canUseMftIndex && preset.searchMode === 'index'
+        ? 'directory'
+        : (preset.searchMode || 'directory');
     const nextDirPaths = (preset.directorySearchPaths && preset.directorySearchPaths.length > 0)
       ? new Set(preset.directorySearchPaths)
       : directorySearchPaths;
@@ -502,7 +523,7 @@ const SearchView = memo(function SearchView({
 
   // MFT 인덱싱 실행 함수
   const handleBuildIndex = async () => {
-    if (isIndexing) return;
+    if (!canUseMftIndex || isIndexing) return;
     setIsIndexing(true);
     try {
       const count = await invoke<number>('build_mft_index');
@@ -527,6 +548,7 @@ const SearchView = memo(function SearchView({
 
   // 앱 시작 시 인덱스 로딩 및 실시간 파일 변경 감지
   useEffect(() => {
+    if (!canUseMftIndex) return;
     let unlisten: UnlistenFn | undefined;
     let unlistenIndexReady: UnlistenFn | undefined;
 
@@ -594,7 +616,7 @@ const SearchView = memo(function SearchView({
       unlisten?.();
       unlistenIndexReady?.();
     }
-  }, [submittedQuery]); // 실행된 검색어가 변경될 때마다 리스너의 로직이 최신 검색어를 참조하도록 함
+  }, [submittedQuery, canUseMftIndex]); // 실행된 검색어가 변경될 때마다 리스너의 로직이 최신 검색어를 참조하도록 함
 
   // 진행 중인 검색 중단 (지금까지 찾은 결과 유지)
   const handleStopSearch = useCallback(() => {
@@ -622,7 +644,9 @@ const SearchView = memo(function SearchView({
     const rawQuery = override?.query !== undefined ? override.query : localQuery;
     const trimmedQuery = rawQuery.trim();
     const targetUseRegex = override?.useRegex !== undefined ? override.useRegex : useRegex;
-    const targetMode = override?.searchMode !== undefined ? override.searchMode : searchMode;
+    const requestedMode = override?.searchMode !== undefined ? override.searchMode : searchMode;
+    const targetMode: 'index' | 'directory' =
+      !canUseMftIndex && requestedMode === 'index' ? 'directory' : requestedMode;
     const targetDirPaths = override?.directorySearchPaths !== undefined ? override.directorySearchPaths : directorySearchPaths;
     const targetSizeQuery = override?.sizeQuery !== undefined ? override.sizeQuery : sizeQuery;
     const targetType = override?.type !== undefined ? override.type : selectedType;
@@ -793,6 +817,7 @@ const SearchView = memo(function SearchView({
     dateAfter,
     dateBefore,
     isIndexReady,
+    canUseMftIndex,
     onSearchChange,
     t,
   ]);
@@ -915,7 +940,7 @@ const SearchView = memo(function SearchView({
           </div>
 
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-            {searchMode === 'index' && (
+            {canUseMftIndex && searchMode === 'index' && (
               <button
                 onClick={handleBuildIndex}
                 disabled={isIndexing}
@@ -946,11 +971,32 @@ const SearchView = memo(function SearchView({
 
             <div style={{ display: 'flex', gap: '4px', backgroundColor: '#1e293b', padding: '3px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)' }}>
               <label
-                title={t('search.instantTooltip', { defaultValue: 'Uses a pre-built index (NTFS MFT) for near-instant search across C: and selected folders.' })}
-                style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', padding: '3px 10px', borderRadius: '6px', backgroundColor: searchMode === 'index' ? '#38bdf8' : 'transparent', transition: 'all 0.15s' }}
+                title={
+                  canUseMftIndex
+                    ? t('search.instantTooltip', { defaultValue: 'Uses a pre-built index (NTFS MFT) for near-instant search across C: and selected folders.' })
+                    : t('search.mftDisabledTooltip', { defaultValue: 'MFT Index is disabled in Preferences.' })
+                }
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  cursor: canUseMftIndex ? 'pointer' : 'not-allowed',
+                  padding: '3px 10px',
+                  borderRadius: '6px',
+                  backgroundColor: canUseMftIndex && searchMode === 'index' ? '#38bdf8' : 'transparent',
+                  opacity: canUseMftIndex ? 1 : 0.4,
+                  transition: 'all 0.15s',
+                }}
               >
-                <input type="radio" checked={searchMode === 'index'} onChange={() => setSearchMode('index')} style={{ display: 'none' }} />
-                <span style={{ fontSize: '0.82em', fontWeight: searchMode === 'index' ? '700' : '500', color: searchMode === 'index' ? '#0f172a' : '#94a3b8' }}>⚡ {t('search.mftIndex', { defaultValue: 'Instant' })}</span>
+                <input
+                  type="radio"
+                  checked={canUseMftIndex && searchMode === 'index'}
+                  disabled={!canUseMftIndex}
+                  onChange={() => {
+                    if (canUseMftIndex) setSearchMode('index');
+                  }}
+                  style={{ display: 'none' }}
+                />
+                <span style={{ fontSize: '0.82em', fontWeight: canUseMftIndex && searchMode === 'index' ? '700' : '500', color: canUseMftIndex && searchMode === 'index' ? '#0f172a' : '#94a3b8' }}>⚡ {t('search.mftIndex', { defaultValue: 'Instant' })}</span>
               </label>
               <label
                 title={t('search.standardTooltip', { defaultValue: 'Scans selected folders, external drives, or network folders live without an index.' })}
@@ -1686,6 +1732,9 @@ const SearchView = memo(function SearchView({
               usePdfWorker={usePdfWorker}
               useImageViewer={useImageViewer}
               useVideoPlayer={useVideoPlayer}
+              useMarkdownEditor={useMarkdownEditor}
+              useExcelViewer={useExcelViewer}
+              useZipViewer={useZipViewer}
             />
           )}
         </div>

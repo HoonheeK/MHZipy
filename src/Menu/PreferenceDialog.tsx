@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import './PreferenceDialog.css';
 
@@ -17,13 +18,43 @@ interface PreferenceDialogProps {
   initialUsePdfWorker?: boolean;
   initialUseImageViewer?: boolean;
   initialUseVideoPlayer?: boolean;
+  initialUseMarkdownEditor?: boolean;
+  initialUseExcelViewer?: boolean;
+  initialUseZipViewer?: boolean;
   initialLicenseEmail?: string;
   initialLicenseCode?: string;
   initialDisableUpdateCheck?: boolean;
   initialPdfExportPath?: string;
+  initialActivityLogEnabled?: boolean;
+  initialActivityLogDir?: string;
+  initialActivityLogMaxSizeMb?: number;
+  initialSearchEnabled?: boolean;
+  initialMftIndexEnabled?: boolean;
   licenseInfo?: any;
   onActivateLicense?: (email: string, code: string) => Promise<void>;
-  onSave: (newDefaultPath: string, newQuickAccess?: string[], newEditable?: string[], newReadonly?: string[], newColumnSettings?: { key: string; visible: boolean }[], newLanguage?: string, newUsePdfWorker?: boolean, newLicenseEmail?: string, newLicenseCode?: string, newDisableUpdateCheck?: boolean, newPdfExportPath?: string, newUseImageViewer?: boolean, newUseVideoPlayer?: boolean) => void | Promise<void>;
+  onSave: (
+    newDefaultPath: string,
+    newQuickAccess?: string[],
+    newEditable?: string[],
+    newReadonly?: string[],
+    newColumnSettings?: { key: string; visible: boolean }[],
+    newLanguage?: string,
+    newUsePdfWorker?: boolean,
+    newLicenseEmail?: string,
+    newLicenseCode?: string,
+    newDisableUpdateCheck?: boolean,
+    newPdfExportPath?: string,
+    newUseImageViewer?: boolean,
+    newUseVideoPlayer?: boolean,
+    newUseMarkdownEditor?: boolean,
+    newUseExcelViewer?: boolean,
+    newUseZipViewer?: boolean,
+    newActivityLogEnabled?: boolean,
+    newActivityLogDir?: string,
+    newActivityLogMaxSizeMb?: number,
+    newSearchEnabled?: boolean,
+    newMftIndexEnabled?: boolean
+  ) => void | Promise<void>;
 }
 
 const DEFAULT_COLUMN_SETTINGS = [
@@ -36,9 +67,9 @@ const DEFAULT_COLUMN_SETTINGS = [
   { key: 'path', visible: true },
 ];
 
-export default function PreferenceDialog({ isOpen, standalone = false, onClose, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, licenseInfo: _licenseInfo, onActivateLicense: _onActivateLicense, onSave }: PreferenceDialogProps) {
+export default function PreferenceDialog({ isOpen, standalone = false, onClose, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialUseMarkdownEditor, initialUseExcelViewer, initialUseZipViewer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, initialActivityLogEnabled, initialActivityLogDir, initialActivityLogMaxSizeMb, initialSearchEnabled, initialMftIndexEnabled, licenseInfo: _licenseInfo, onActivateLicense: _onActivateLicense, onSave }: PreferenceDialogProps) {
   const { t } = useTranslation();
-  const [activeTab, setActiveTab] = useState<'General' | 'Folder'>('General');
+  const [activeTab, setActiveTab] = useState<'General' | 'Folder' | 'Apps'>('General');
   const [path, setPath] = useState(initialDefaultPath || '');
   const [editable, setEditable] = useState<string[]>(initialEditableFolders || []);
   const [readonly, setReadonly] = useState<string[]>(initialReadonlyFolders || []);
@@ -47,10 +78,19 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
   const [usePdfWorker, setUsePdfWorker] = useState<boolean>(initialUsePdfWorker !== false);
   const [useImageViewer, setUseImageViewer] = useState<boolean>(initialUseImageViewer !== false);
   const [useVideoPlayer, setUseVideoPlayer] = useState<boolean>(initialUseVideoPlayer !== false);
+  const [useMarkdownEditor, setUseMarkdownEditor] = useState<boolean>(initialUseMarkdownEditor !== false);
+  const [useExcelViewer, setUseExcelViewer] = useState<boolean>(Boolean(initialUseExcelViewer));
+  const [useZipViewer, setUseZipViewer] = useState<boolean>(initialUseZipViewer !== false);
   const [licenseEmail, setLicenseEmail] = useState<string>(initialLicenseEmail || '');
   const [licenseCode, setLicenseCode] = useState<string>(initialLicenseCode || '');
   const [disableUpdateCheck, setDisableUpdateCheck] = useState<boolean>(!!initialDisableUpdateCheck);
   const [pdfExportPath, setPdfExportPath] = useState<string>(initialPdfExportPath || '');
+  const [activityLogEnabled, setActivityLogEnabled] = useState<boolean>(initialActivityLogEnabled !== false);
+  const [activityLogDir, setActivityLogDir] = useState<string>(initialActivityLogDir || '');
+  const [activityLogMaxSizeMb, setActivityLogMaxSizeMb] = useState<number>(initialActivityLogMaxSizeMb || 2);
+  const [defaultLogDir, setDefaultLogDir] = useState<string>('');
+  const [searchEnabled, setSearchEnabled] = useState<boolean>(initialSearchEnabled !== false);
+  const [mftIndexEnabled, setMftIndexEnabled] = useState<boolean>(initialMftIndexEnabled !== false);
 
   // Dragging state
   const [position, setPosition] = useState({ x: 0, y: 0 });
@@ -60,8 +100,8 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
   // Helper to get basename from path
   const getBaseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() || p;
 
-  const [alertMessage, setAlertMessage] = useState<{title: string, message: string} | null>(null);
-  const [confirmAction, setConfirmAction] = useState<{title: string, message: string, onConfirm: () => void} | null>(null);
+  const [alertMessage, setAlertMessage] = useState<{ title: string, message: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ title: string, message: string, onConfirm: () => void } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -74,13 +114,24 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
       setUsePdfWorker(initialUsePdfWorker !== false);
       setUseImageViewer(initialUseImageViewer !== false);
       setUseVideoPlayer(initialUseVideoPlayer !== false);
+      setUseMarkdownEditor(initialUseMarkdownEditor !== false);
+      setUseExcelViewer(Boolean(initialUseExcelViewer));
+      setUseZipViewer(initialUseZipViewer !== false);
       setLicenseEmail(initialLicenseEmail || '');
       setLicenseCode(initialLicenseCode || '');
       setDisableUpdateCheck(!!initialDisableUpdateCheck);
       setPdfExportPath(initialPdfExportPath || '');
+      setActivityLogEnabled(initialActivityLogEnabled !== false);
+      setActivityLogDir(initialActivityLogDir || '');
+      setActivityLogMaxSizeMb(initialActivityLogMaxSizeMb || 2);
+      setSearchEnabled(initialSearchEnabled !== false);
+      setMftIndexEnabled(initialMftIndexEnabled !== false);
       setPosition({ x: 0, y: 0 });
+      invoke<string>('get_default_activity_log_dir')
+        .then((dir) => setDefaultLogDir(dir))
+        .catch(() => { });
     }
-  }, [isOpen, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath]);
+  }, [isOpen, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialUseMarkdownEditor, initialUseExcelViewer, initialUseZipViewer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, initialActivityLogEnabled, initialActivityLogDir, initialActivityLogMaxSizeMb, initialSearchEnabled, initialMftIndexEnabled]);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
@@ -113,7 +164,7 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
     }
     if (standalone) {
       if (e.button === 0) {
-        getCurrentWindow().startDragging().catch(() => {});
+        getCurrentWindow().startDragging().catch(() => { });
       }
       return;
     }
@@ -178,7 +229,7 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
     // Ensure editable/readonly do not contain the same paths: editable takes precedence
     const finalEditable = Array.from(new Set(editable));
     const finalReadonly = Array.from(new Set(readonly.filter(r => !finalEditable.includes(r))));
-    await onSave(path, initialQuickAccessFolders, finalEditable, finalReadonly, columnSettings, language, usePdfWorker, licenseEmail, licenseCode, disableUpdateCheck, pdfExportPath, useImageViewer, useVideoPlayer);
+    await onSave(path, initialQuickAccessFolders, finalEditable, finalReadonly, columnSettings, language, usePdfWorker, licenseEmail, licenseCode, disableUpdateCheck, pdfExportPath, useImageViewer, useVideoPlayer, useMarkdownEditor, useExcelViewer, useZipViewer, activityLogEnabled, activityLogDir.trim(), activityLogMaxSizeMb, searchEnabled, searchEnabled ? mftIndexEnabled : false);
     onClose();
   };
 
@@ -257,6 +308,12 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
           >
             {t('preferences.folder')}
           </button>
+          <button
+            className={`preference-tab ${activeTab === 'Apps' ? 'active' : ''}`}
+            onClick={() => setActiveTab('Apps')}
+          >
+            {t('preferences.apps', 'Apps')}
+          </button>
         </div>
         <div className="preference-body">
           {activeTab === 'General' && (
@@ -298,45 +355,6 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
                   </select>
                 </div>
               </div>
-              <div className="preference-item" style={{ flexDirection: 'row', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
-                <input
-                  type="checkbox"
-                  id="pdfWorkerCheckbox"
-                  checked={usePdfWorker}
-                  onChange={(e) => setUsePdfWorker(e.target.checked)}
-                  style={{ width: '16px', height: '16px', margin: 0, cursor: 'pointer' }}
-                />
-                <label htmlFor="pdfWorkerCheckbox" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0, flex: 1 }}>
-                  <span style={{ fontSize: '0.95rem', fontWeight: 600, color: '#f8fafc' }}>{t('preferences.usePdfWorker', 'Use Built-in PDF Viewer')}</span>
-                  <span style={{ fontSize: '0.85rem', color: '#94a3b8' }}>- {t('preferences.usePdfWorkerDesc', 'Open PDF files with internal PDF worker by default')}</span>
-                </label>
-              </div>
-              <div className="preference-item" style={{ flexDirection: 'row', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
-                <input
-                  type="checkbox"
-                  id="imageViewerCheckbox"
-                  checked={useImageViewer}
-                  onChange={(e) => setUseImageViewer(e.target.checked)}
-                  style={{ width: '16px', height: '16px', margin: 0, cursor: 'pointer' }}
-                />
-                <label htmlFor="imageViewerCheckbox" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0, flex: 1 }}>
-                  <span style={{ fontSize: '0.95rem', fontWeight: 600, color: '#f8fafc' }}>{t('preferences.useImageViewer', 'Use Built-in Image Viewer')}</span>
-                  <span style={{ fontSize: '0.85rem', color: '#94a3b8' }}>- {t('preferences.useImageViewerDesc', 'Open image files with internal image viewer by default')}</span>
-                </label>
-              </div>
-              <div className="preference-item" style={{ flexDirection: 'row', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
-                <input
-                  type="checkbox"
-                  id="videoPlayerCheckbox"
-                  checked={useVideoPlayer}
-                  onChange={(e) => setUseVideoPlayer(e.target.checked)}
-                  style={{ width: '16px', height: '16px', margin: 0, cursor: 'pointer' }}
-                />
-                <label htmlFor="videoPlayerCheckbox" style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0, flex: 1 }}>
-                  <span style={{ fontSize: '0.95rem', fontWeight: 600, color: '#f8fafc' }}>{t('preferences.useVideoPlayer', 'Use Built-in Video Player')}</span>
-                  <span style={{ fontSize: '0.85rem', color: '#94a3b8' }}>- {t('preferences.useVideoPlayerDesc', 'Open video files with internal video player by default')}</span>
-                </label>
-              </div>
               <div className="preference-item" style={{ marginTop: '8px' }}>
                 <span className="label-text">PDF Export Directory (Leave empty to use same directory as original file)</span>
                 <div style={{ display: 'flex', gap: '8px' }}>
@@ -360,6 +378,132 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
                     Browse
                   </button>
                 </div>
+              </div>
+              <div className="preference-item" style={{ marginTop: '8px', padding: '12px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)', backgroundColor: 'rgba(15, 23, 42, 0.45)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#f8fafc', fontSize: '0.9rem', fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={activityLogEnabled}
+                      onChange={(e) => setActivityLogEnabled(e.target.checked)}
+                    />
+                    <span>{t('preferences.activityLogEnable', 'Activity Log (File & Folder Operations)')}</span>
+                  </label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>Max size:</span>
+                    <select
+                      value={activityLogMaxSizeMb}
+                      disabled={!activityLogEnabled}
+                      onChange={(e) => setActivityLogMaxSizeMb(Number(e.target.value) || 2)}
+                      style={{ padding: '3px 8px', borderRadius: '5px', border: '1px solid rgba(255, 255, 255, 0.14)', backgroundColor: '#1e293b', color: '#f8fafc', fontSize: '0.8rem', outline: 'none' }}
+                    >
+                      <option value={1}>1 MB</option>
+                      <option value={2}>2 MB (Default)</option>
+                      <option value={5}>5 MB</option>
+                      <option value={10}>10 MB</option>
+                      <option value={20}>20 MB</option>
+                    </select>
+                  </div>
+                </div>
+                <span className="label-text" style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                  {t('preferences.activityLogDir', 'Log Folder (Leave empty for default)')}
+                </span>
+                <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                  <input
+                    type="text"
+                    value={activityLogDir}
+                    disabled={!activityLogEnabled}
+                    onChange={(e) => setActivityLogDir(e.target.value)}
+                    placeholder={defaultLogDir || 'Default app logs folder'}
+                    style={{ flex: 1, opacity: activityLogEnabled ? 1 : 0.55 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!activityLogEnabled}
+                    onClick={async () => {
+                      const selected = await open({
+                        directory: true,
+                        multiple: false,
+                        defaultPath: activityLogDir || defaultLogDir || undefined,
+                      });
+                      if (selected && typeof selected === 'string') {
+                        setActivityLogDir(selected);
+                      }
+                    }}
+                  >
+                    Browse
+                  </button>
+                  {activityLogDir && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={!activityLogEnabled}
+                      onClick={() => setActivityLogDir('')}
+                      title="Reset to default log folder"
+                    >
+                      Default
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      const target = activityLogDir.trim() || defaultLogDir;
+                      if (target) {
+                        invoke('open_in_explorer', { path: target }).catch(() => { });
+                      }
+                    }}
+                    title="Open log folder in Explorer"
+                  >
+                    Open
+                  </button>
+                </div>
+                <p style={{ fontSize: '0.74rem', color: '#94a3b8', marginTop: '6px', marginBottom: 0 }}>
+                  Logs create/move/copy/delete/rename/zip events as daily files (mhzipy_YYYY-MM-DD.log) and auto-splits (_001, _002...) when exceeding max size.
+                </p>
+              </div>
+              <div className="preference-item" style={{ marginTop: '8px', padding: '12px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)', backgroundColor: 'rgba(15, 23, 42, 0.45)' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', color: '#f8fafc', fontSize: '0.9rem', fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={searchEnabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSearchEnabled(checked);
+                        if (!checked) {
+                          setMftIndexEnabled(false);
+                        }
+                      }}
+                    />
+                    <span>{t('preferences.searchEnable', 'Enable Search Feature (Global File Search)')}</span>
+                  </label>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      marginLeft: '20px',
+                      cursor: searchEnabled ? 'pointer' : 'not-allowed',
+                      color: searchEnabled ? '#e2e8f0' : '#64748b',
+                      fontSize: '0.86rem',
+                      fontWeight: 500,
+                      opacity: searchEnabled ? 1 : 0.6,
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={searchEnabled && mftIndexEnabled}
+                      disabled={!searchEnabled}
+                      onChange={(e) => setMftIndexEnabled(e.target.checked)}
+                    />
+                    <span>{t('preferences.mftIndexEnable', 'Enable MFT Index (Instant Search - Requires Administrator)')}</span>
+                  </label>
+                </div>
+                <p style={{ fontSize: '0.74rem', color: '#94a3b8', marginTop: '8px', marginBottom: 0, lineHeight: 1.45 }}>
+                  {t('preferences.mftIndexDesc', 'Uncheck MFT Index to run without Administrator privileges (Instant Search & NTFS MFT indexing will be disabled; Standard folder search remains available). Uncheck Search to hide the Search view completely.')}
+                </p>
               </div>
               <div className="preference-item">
                 <span className="label-text">{t('preferences.columnsTitle')}</span>
@@ -399,6 +543,138 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
 
               {renderFolderList(t('preferences.editableFolders'), editable, handleAddEditableFolder, (f) => handleRemoveFolderList(f, editable, setEditable))}
               {renderFolderList(t('preferences.readonlyFolders'), readonly, handleAddReadonlyFolder, (f) => handleRemoveFolderList(f, readonly, setReadonly))}
+            </>
+          )}
+
+          {activeTab === 'Apps' && (
+            <>
+              <div className="pref-apps-header">
+                <div>
+                  <div className="label-text" style={{ fontSize: '0.95rem', color: '#f8fafc' }}>
+                    {t('preferences.appsTitle', 'Double-Click File Open Action')}
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '3px' }}>
+                    {t('preferences.appsDesc', 'Choose whether each file type opens in MHZipy Built-in App or Windows Default App when double-clicked.')}
+                  </div>
+                </div>
+                <div className="pref-apps-bulk">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      setUsePdfWorker(true);
+                      setUseImageViewer(true);
+                      setUseVideoPlayer(true);
+                      setUseMarkdownEditor(true);
+                      setUseExcelViewer(true);
+                      setUseZipViewer(true);
+                    }}
+                  >
+                    {t('preferences.allBuiltIn', 'All Built-in')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      setUsePdfWorker(false);
+                      setUseImageViewer(false);
+                      setUseVideoPlayer(false);
+                      setUseMarkdownEditor(false);
+                      setUseExcelViewer(false);
+                      setUseZipViewer(false);
+                    }}
+                  >
+                    {t('preferences.allWindowsDefault', 'All Windows Default')}
+                  </button>
+                </div>
+              </div>
+
+              <div className="pref-apps-list">
+                {[
+                  {
+                    key: 'pdf',
+                    icon: '📄',
+                    title: t('preferences.appPdf', 'PDF Documents'),
+                    exts: '.pdf',
+                    builtInLabel: 'PDF Viewer',
+                    value: usePdfWorker,
+                    setter: setUsePdfWorker,
+                  },
+                  {
+                    key: 'image',
+                    icon: '🖼️',
+                    title: t('preferences.appImage', 'Images'),
+                    exts: '.png, .jpg, .webp, .gif, .bmp, .svg ...',
+                    builtInLabel: 'Image Viewer',
+                    value: useImageViewer,
+                    setter: setUseImageViewer,
+                  },
+                  {
+                    key: 'video',
+                    icon: '🎬',
+                    title: t('preferences.appVideo', 'Videos'),
+                    exts: '.mp4, .mkv, .webm, .mov, .avi ...',
+                    builtInLabel: 'Video Player',
+                    value: useVideoPlayer,
+                    setter: setUseVideoPlayer,
+                  },
+                  {
+                    key: 'markdown',
+                    icon: '📝',
+                    title: t('preferences.appMarkdown', 'Markdown & Text'),
+                    exts: '.md, .txt, .log, .json, .xml ...',
+                    builtInLabel: 'MD Editor',
+                    value: useMarkdownEditor,
+                    setter: setUseMarkdownEditor,
+                  },
+                  {
+                    key: 'excel',
+                    icon: '📊',
+                    title: t('preferences.appExcel', 'Excel & Spreadsheets'),
+                    exts: '.xlsx, .xls, .xlsm, .xlsb, .ods, .csv, .tsv',
+                    builtInLabel: 'Excel Preview',
+                    value: useExcelViewer,
+                    setter: setUseExcelViewer,
+                  },
+                  {
+                    key: 'zip',
+                    icon: '📦',
+                    title: t('preferences.appZip', 'ZIP Archives'),
+                    exts: '.zip',
+                    builtInLabel: 'ZIP Viewer',
+                    value: useZipViewer,
+                    setter: setUseZipViewer,
+                  },
+                ].map((item) => (
+                  <div key={item.key} className="pref-app-row">
+                    <div className="pref-app-info">
+                      <span className="pref-app-icon">{item.icon}</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="pref-app-title">{item.title}</div>
+                        <div className="pref-app-exts">{item.exts}</div>
+                      </div>
+                    </div>
+                    <div className="pref-app-toggle">
+                      <button
+                        type="button"
+                        className={`pref-app-toggle-btn ${item.value ? 'active-builtin' : ''}`}
+                        onClick={() => item.setter(true)}
+                      >
+                        {item.builtInLabel}
+                      </button>
+                      <button
+                        type="button"
+                        className={`pref-app-toggle-btn ${!item.value ? 'active-system' : ''}`}
+                        onClick={() => item.setter(false)}
+                      >
+                        {t('preferences.windowsDefault', 'Windows Default')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </>
           )}
         </div>

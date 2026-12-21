@@ -76,11 +76,19 @@ interface AppConfig {
   usePdfWorker?: boolean;
   useImageViewer?: boolean;
   useVideoPlayer?: boolean;
+  useMarkdownEditor?: boolean;
+  useExcelViewer?: boolean;
+  useZipViewer?: boolean;
   licenseEmail?: string;
   licenseCode?: string;
   recentOpenedFolders?: string[];
   disableUpdateCheck?: boolean;
   pdfExportPath?: string;
+  activityLogEnabled?: boolean;
+  activityLogDir?: string;
+  activityLogMaxSizeMb?: number;
+  searchEnabled?: boolean;
+  mftIndexEnabled?: boolean;
   zoomLevel?: number;
   webFolders?: WebFolderItem[];
 }
@@ -320,11 +328,16 @@ function App() {
 
           // URL/CLI 경로가 없을 때만 저장된 기본 뷰/경로 사용
           if (!initialFolderPath) {
-            if (parsed.view) setCurrentView(parsed.view);
+            if (parsed.view) {
+              setCurrentView(parsed.searchEnabled === false ? 'folder' : parsed.view);
+            }
             if (parsed.defaultPath && !currentPath) {
               setCurrentPath(parsed.defaultPath);
             }
           }
+          invoke('set_mft_index_config', {
+            enabled: parsed.searchEnabled !== false && parsed.mftIndexEnabled !== false,
+          }).catch(() => {});
           if (parsed.search && parsed.search.query) {
             setSearchQuery(parsed.search.query);
           }
@@ -434,6 +447,7 @@ function App() {
   // 앱 실행 시 MFT 인덱스 상태 확인 (기존 인덱스가 준비되어 있지 않을 때만 최초 1회 백그라운드 인덱싱 시도)
   useEffect(() => {
     if (!configLoaded) return;
+    if (config.searchEnabled === false || config.mftIndexEnabled === false) return;
     const isReady = localStorage.getItem('mft_index_ready');
     if (isReady === 'true') {
       return; // 이미 인덱스가 저장되어 있으므로 백엔드의 setup(load_from_disk)에서 자동 로드됨
@@ -452,7 +466,7 @@ function App() {
       .catch((err) => {
         console.warn('Initial background MFT indexing skipped or failed:', err);
       });
-  }, [configLoaded]);
+  }, [configLoaded, config.searchEnabled, config.mftIndexEnabled]);
 
   const handleFileExplorerNavigate = useCallback((path: string) => {
     const curPath = currentPathRef.current;
@@ -578,6 +592,9 @@ function App() {
       if (updates.language) {
         i18n.changeLanguage(updates.language);
       }
+      if (updates.searchEnabled === false) {
+        setCurrentView('folder');
+      }
       setConfig((prev) => ({ ...prev, ...updates }));
     }).then((fn) => {
       unlistenConfig = fn;
@@ -626,6 +643,9 @@ function App() {
 
   if (!configLoaded) return null;
 
+  const isSearchEnabled = config.searchEnabled !== false;
+  const effectiveView: 'folder' | 'search' = isSearchEnabled ? currentView : 'folder';
+
   return (
     <div className="app-wrapper">
       {/* 1. Modern Unified Toolbar (Inspired by MHImageViewer) */}
@@ -659,8 +679,12 @@ function App() {
         onOpenPowerShellManager={() => fileExplorerRef.current?.openPowerShellManager()}
         onOpenPdfViewer={(forceNew) => openEmptyPdfViewer({ forceNewWindow: forceNew })}
         onOpenMarkdownEditor={(forceNew) => openEmptyMarkdownEditor({ forceNewWindow: forceNew })}
-        currentView={currentView}
-        onToggleView={(view) => saveConfig({ view })}
+        currentView={effectiveView}
+        searchEnabled={isSearchEnabled}
+        onToggleView={(view) => {
+          if (view === 'search' && !isSearchEnabled) return;
+          saveConfig({ view });
+        }}
       />
 
       {/* 2. Main File Explorer Pane */}
@@ -668,7 +692,7 @@ function App() {
         ref={fileExplorerRef}
         config={config}
         onSaveConfig={saveConfig}
-        currentView={currentView}
+        currentView={effectiveView}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         externalPath={requestedPath}

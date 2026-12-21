@@ -18,10 +18,18 @@ interface StoredConfig {
   usePdfWorker?: boolean;
   useImageViewer?: boolean;
   useVideoPlayer?: boolean;
+  useMarkdownEditor?: boolean;
+  useExcelViewer?: boolean;
+  useZipViewer?: boolean;
   licenseEmail?: string;
   licenseCode?: string;
   disableUpdateCheck?: boolean;
   pdfExportPath?: string;
+  activityLogEnabled?: boolean;
+  activityLogDir?: string;
+  activityLogMaxSizeMb?: number;
+  searchEnabled?: boolean;
+  mftIndexEnabled?: boolean;
   [key: string]: any;
 }
 
@@ -83,8 +91,18 @@ export const PreferenceWindow: React.FC = () => {
       newDisableUpdateCheck?: boolean,
       newPdfExportPath?: string,
       newUseImageViewer?: boolean,
-      newUseVideoPlayer?: boolean
+      newUseVideoPlayer?: boolean,
+      newUseMarkdownEditor?: boolean,
+      newUseExcelViewer?: boolean,
+      newUseZipViewer?: boolean,
+      newActivityLogEnabled?: boolean,
+      newActivityLogDir?: string,
+      newActivityLogMaxSizeMb?: number,
+      newSearchEnabled?: boolean,
+      newMftIndexEnabled?: boolean
     ) => {
+      const effectiveSearchEnabled = newSearchEnabled !== false;
+      const effectiveMftIndexEnabled = effectiveSearchEnabled && newMftIndexEnabled !== false;
       const updates: StoredConfig = {
         defaultPath: newDefault,
         quickAccess: newQuick ?? config?.quickAccess ?? [],
@@ -95,10 +113,18 @@ export const PreferenceWindow: React.FC = () => {
         usePdfWorker: newUsePdfWorker,
         useImageViewer: newUseImageViewer,
         useVideoPlayer: newUseVideoPlayer,
+        useMarkdownEditor: newUseMarkdownEditor,
+        useExcelViewer: newUseExcelViewer,
+        useZipViewer: newUseZipViewer,
         licenseEmail: newLicenseEmail,
         licenseCode: newLicenseCode,
         disableUpdateCheck: newDisableUpdateCheck,
         pdfExportPath: newPdfExportPath,
+        activityLogEnabled: newActivityLogEnabled !== false,
+        activityLogDir: newActivityLogDir || '',
+        activityLogMaxSizeMb: newActivityLogMaxSizeMb || 2,
+        searchEnabled: effectiveSearchEnabled,
+        mftIndexEnabled: effectiveMftIndexEnabled,
       };
 
       try {
@@ -111,6 +137,14 @@ export const PreferenceWindow: React.FC = () => {
         } catch {}
         const merged = { ...latest, ...updates };
         await writeTextFile(configPath, JSON.stringify(merged, null, 2));
+        await invoke('set_activity_log_config', {
+          enabled: updates.activityLogEnabled !== false,
+          logDir: updates.activityLogDir || null,
+          maxSizeMb: updates.activityLogMaxSizeMb || 2,
+        }).catch(() => {});
+        await invoke('set_mft_index_config', {
+          enabled: effectiveMftIndexEnabled,
+        }).catch(() => {});
         await emit('mhz-config-updated', updates);
       } catch (err) {
         console.error('Failed to save preferences from standalone window:', err);
@@ -153,10 +187,18 @@ export const PreferenceWindow: React.FC = () => {
       initialUsePdfWorker={config.usePdfWorker}
       initialUseImageViewer={config.useImageViewer}
       initialUseVideoPlayer={config.useVideoPlayer}
+      initialUseMarkdownEditor={config.useMarkdownEditor}
+      initialUseExcelViewer={config.useExcelViewer}
+      initialUseZipViewer={config.useZipViewer}
       initialLicenseEmail={config.licenseEmail}
       initialLicenseCode={config.licenseCode}
       initialDisableUpdateCheck={config.disableUpdateCheck}
       initialPdfExportPath={config.pdfExportPath}
+      initialActivityLogEnabled={config.activityLogEnabled}
+      initialActivityLogDir={config.activityLogDir}
+      initialActivityLogMaxSizeMb={config.activityLogMaxSizeMb}
+      initialSearchEnabled={config.searchEnabled}
+      initialMftIndexEnabled={config.mftIndexEnabled}
       onSave={handleSave}
     />
   );

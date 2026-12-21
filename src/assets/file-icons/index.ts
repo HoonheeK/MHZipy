@@ -6,6 +6,7 @@ import videoIcon from './video.png';
 import audioIcon from './audio.png';
 import zipIcon from './zip.png';
 import ps1Icon from './ps1.png';
+import excelIcon from './excel.png';
 
 export type MhzipyFileIconKind =
   | 'pdf'
@@ -15,7 +16,8 @@ export type MhzipyFileIconKind =
   | 'video'
   | 'audio'
   | 'zip'
-  | 'ps1';
+  | 'ps1'
+  | 'excel';
 
 export const MHZIPY_FILE_ICONS: Record<MhzipyFileIconKind, string> = {
   pdf: pdfIcon,
@@ -26,6 +28,7 @@ export const MHZIPY_FILE_ICONS: Record<MhzipyFileIconKind, string> = {
   audio: audioIcon,
   zip: zipIcon,
   ps1: ps1Icon,
+  excel: excelIcon,
 };
 
 const EXT_TO_KIND: Record<string, MhzipyFileIconKind> = {
@@ -78,6 +81,14 @@ const EXT_TO_KIND: Record<string, MhzipyFileIconKind> = {
   zip: 'zip',
   // PowerShell
   ps1: 'ps1',
+  // Excel / Spreadsheets
+  xlsx: 'excel',
+  xls: 'excel',
+  xlsm: 'excel',
+  xlsb: 'excel',
+  ods: 'excel',
+  csv: 'excel',
+  tsv: 'excel',
 };
 
 export function getMhzipyFileIconKind(extOrName: string): MhzipyFileIconKind | null {

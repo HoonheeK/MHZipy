@@ -17,6 +17,18 @@
     "licenseCode": "라이센스 코드",
     "general": "일반",
     "folder": "폴더",
+    "apps": "앱 연결",
+    "appsTitle": "더블 클릭 시 파일 열기 앱 설정",
+    "appsDesc": "파일을 더블 클릭할 때 MHZipy 내장 앱으로 열지, Windows 기본 연결 앱으로 열지 선택합니다.",
+    "allBuiltIn": "모두 내장 앱",
+    "allWindowsDefault": "모두 Windows 기본",
+    "windowsDefault": "Windows 기본",
+    "appPdf": "PDF 문서",
+    "appImage": "이미지",
+    "appVideo": "동영상",
+    "appMarkdown": "Markdown / 텍스트",
+    "appExcel": "Excel / 스프레드시트",
+    "appZip": "ZIP 압축 파일",
     "language": "언어",
     "lang_ar": "아랍어",
     "lang_de_AT": "오스트리아어",
@@ -62,7 +74,10 @@
     "cancel": "취소",
     "saveChanges": "변경사항 저장",
     "disableUpdateCheck": "기동 시 체크하지 않는다",
-    "checkOnStartup": "시작 시 업데이트 확인"
+    "checkOnStartup": "시작 시 업데이트 확인",
+    "searchEnable": "검색 기능 사용 (전체 파일 검색)",
+    "mftIndexEnable": "MFT 인덱스 사용 (즉시 검색 - 관리자 권한 필요)",
+    "mftIndexDesc": "MFT 인덱스를 해제하면 관리자 권한 없이 실행할 수 있으며 즉시 검색 및 NTFS MFT 인덱싱 기능이 비활성화됩니다(일반 폴더 검색은 사용 가능). 검색 기능을 해제하면 검색 화면 자체가 숨겨집니다."
   },
   "columns": {
     "name": "이름",
@@ -168,6 +183,7 @@
     "compress": "압축하기",
     "openInNewWindow": "새 창에서 열기",
     "openInExplorer": "파일 탐색기에서 열기",
+    "openWithWindowsApp": "Windows 연결 앱으로 열기",
     "extractHere": "여기에 압축 풀기",
     "create": "새로 만들기",
     "createSubFolder": "폴더",
@@ -222,7 +238,8 @@
     "pressSearchHint": "검색어를 입력하고 검색 버튼 또는 Enter를 누르세요",
     "searchResults": "검색 결과:",
     "items": "항목",
-    "enterQuery": "검색어를 입력하세요"
+    "enterQuery": "검색어를 입력하세요",
+    "mftDisabledTooltip": "환경 설정에서 MFT 인덱스 기능이 비활성화되어 있습니다."
   },
   "viewer": {
     "minimize": "최소화",

@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebviewWindow, WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { emit } from '@tauri-apps/api/event';
 import { rename, writeFile, copyFile, exists } from '@tauri-apps/plugin-fs';
+import { logActivity } from '../utils/activityLog';
 import { marked } from 'marked';
 import {
   FileText,
@@ -530,6 +531,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     try {
       const oldPath = filePath;
       await rename(filePath, newFilePath);
+      logActivity('RENAME_FILE', `from="${oldPath}" -> to="${newFilePath}"`);
       setFilePath(newFilePath);
       if (onFileRenamed) {
         onFileRenamed(oldPath, newFilePath);
