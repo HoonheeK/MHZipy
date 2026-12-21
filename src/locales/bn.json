@@ -62,7 +62,10 @@
     "useVideoPlayer": "বিল্ট-ইন ভিডিও প্লেয়ার ব্যবহার করুন",
     "useVideoPlayerDesc": "ডিফল্টভাবে বিল্ট-ইন প্লেয়ারে ভিডিও ফাইল খুলুন",
     "checkOnStartup": "শুরুতে আপডেট পরীক্ষা করুন",
-    "disableUpdateCheck": "শুরুতে পরীক্ষা করবেন না"
+    "disableUpdateCheck": "শুরুতে পরীক্ষা করবেন না",
+    "searchEnable": "সার্চ ফিচার সক্রিয় করুন (গ্লোবাল ফাইল সার্চ)",
+    "mftIndexEnable": "MFT ইনডেক্স সক্রিয় করুন (ইনস্ট্যান্ট সার্চ - অ্যাডমিনিস্ট্রেটর অনুমতি প্রয়োজন)",
+    "mftIndexDesc": "অ্যাডমিনিস্ট্রেটর অনুমতি ছাড়াই চালাতে MFT ইনডেক্স আনচেক করুন (ইনস্ট্যান্ট সার্চ এবং NTFS MFT ইনডেক্সিং নিষ্ক্রিয় থাকবে; স্ট্যান্ডার্ড ফোল্ডার সার্চ ব্যবহারযোগ্য থাকবে)। সার্চ ভিউ সম্পূর্ণ লুকাতে সার্চ আনচেক করুন।"
   },
   "columns": {
     "name": "အမည်",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "Preferences-এ MFT ইনডেক্স নিষ্ক্রিয় করা আছে।"
   },
   "viewer": {
     "minimize": "ছোট করুন",

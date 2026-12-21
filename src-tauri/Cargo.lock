@@ -3738,7 +3738,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mhzipy"
+name = "mhfiles"
 version = "0.9.4"
 dependencies = [
  "aes-gcm",

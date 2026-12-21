@@ -218,7 +218,7 @@ export const WebFolderEditModal: React.FC<WebFolderEditModalProps> = ({
               </button>
             </div>
             <div style={{ fontSize: '0.82em', color: '#94a3b8', lineHeight: 1.35 }}>
-              When downloading files or folders inside the Web Folder window, MHZipy automatically mirrors the web folder&apos;s subfolder hierarchy inside this local folder and unpacks folder ZIPs into place.
+              When downloading files or folders inside the Web Folder window, MHFiles automatically mirrors the web folder&apos;s subfolder hierarchy inside this local folder and unpacks folder ZIPs into place.
             </div>
           </div>
 

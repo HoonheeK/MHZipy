@@ -308,7 +308,7 @@ pub async fn get_file_icons(requests: Vec<IconRequest>) -> HashMap<String, Strin
 }
 
 // ============================================================================
-// MHZipy 전용 파일 형식 앱 아이콘 (별도 뷰어 윈도우용)
+// MHFiles 전용 파일 형식 앱 아이콘 (별도 뷰어 윈도우용)
 // ============================================================================
 
 const ICON_PDF_PNG: &[u8] = include_bytes!("../icons/file-types/pdf.png");

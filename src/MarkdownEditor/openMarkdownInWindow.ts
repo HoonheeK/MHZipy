@@ -66,7 +66,7 @@ export const openMarkdownInWindow = async (
     const currentLang = i18n.language || 'en';
     const webview = new WebviewWindow(windowLabel, {
       url: `index.html?view=markdown-editor&filePath=${encodeURIComponent(file.path)}&title=${encodeURIComponent(file.name)}&lang=${encodeURIComponent(currentLang)}`,
-      title: `${file.name} - MHZipy Markdown Editor`,
+      title: `${file.name} - MHFiles Markdown Editor`,
       width: 1080,
       height: 760,
       minWidth: 600,
@@ -112,7 +112,7 @@ export const openEmptyMarkdownEditor = async (options?: { forceNewWindow?: boole
     const windowLabel = `md-editor-empty-${Date.now()}`;
     const webview = new WebviewWindow(windowLabel, {
       url: 'index.html?view=markdown-editor',
-      title: 'MHZipy Markdown Editor',
+      title: 'MHFiles Markdown Editor',
       width: 1080,
       height: 760,
       minWidth: 600,

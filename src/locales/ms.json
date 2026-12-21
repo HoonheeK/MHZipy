@@ -62,7 +62,10 @@
     "useVideoPlayer": "Guna Pemain Video Terbina",
     "useVideoPlayerDesc": "Buka fail video dengan pemain terbina secara lalai",
     "checkOnStartup": "Semak kemas kini semasa permulaan",
-    "disableUpdateCheck": "Jangan semak semasa permulaan"
+    "disableUpdateCheck": "Jangan semak semasa permulaan",
+    "searchEnable": "Dayakan Ciri Carian (Carian Fail Global)",
+    "mftIndexEnable": "Dayakan Indeks MFT (Carian Segera - Memerlukan Pentadbir)",
+    "mftIndexDesc": "Nyahtanda Indeks MFT untuk berjalan tanpa hak Pentadbir (Carian Segera & pengindeksan NTFS MFT akan dinyahdayakan; carian folder standard masih tersedia). Nyahtanda Carian untuk menyembunyikan paparan carian sepenuhnya."
   },
   "columns": {
     "name": "Nama",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "Indeks MFT dinyahdayakan dalam Keutamaan."
   },
   "viewer": {
     "minimize": "Kecilkan",

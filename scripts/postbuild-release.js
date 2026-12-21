@@ -61,7 +61,7 @@ async function run() {
     const tauriConfPath = path.resolve(__dirname, '../src-tauri/tauri.conf.json');
     const tauriConf = JSON.parse(fs.readFileSync(tauriConfPath, 'utf8'));
     const version = tauriConf.version;
-    const productName = tauriConf.productName || "mhzipy";
+    const productName = tauriConf.productName || "MHFiles";
 
     // 2. 설치 파일과 서명 파일 경로 (Tauri v2 NSIS 번들러 기본 경로)
     const installerFileName = `${productName}_${version}_x64-setup.exe`;
@@ -96,7 +96,7 @@ async function run() {
 
     // 5. 자동생성할 update.json 데이터 구성
     const releaseHistoryPath = path.resolve(__dirname, '../release-history.json');
-    let englishNotes = `MHZipy Version ${version} Released!`;
+    let englishNotes = `MHFiles Version ${version} Released!`;
     if (fs.existsSync(releaseHistoryPath)) {
         const history = JSON.parse(fs.readFileSync(releaseHistoryPath, 'utf8'));
         if (history.length > 0 && history[0].version === version) {

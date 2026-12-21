@@ -60,14 +60,18 @@ struct MarhHubBridgeCommand {
     pub suggested_name: Option<String>,
 }
 
-/// Register MHZipy's current executable path in HKCU\Software\MarhSoft\MHZipy
-/// so MarhHub can reliably locate MHZipy in both dev and installed environments.
+/// Register MHFiles's current executable path in HKCU\Software\MarhSoft\MHFiles
+/// (and legacy HKCU\Software\MarhSoft\MHZipy) so MarhHub can reliably locate MHFiles
+/// in both dev and installed environments.
 pub fn register_mhzipy_registry_info() {
     let Ok(exe_path) = std::env::current_exe() else {
         return;
     };
     let exe_str = exe_path.to_string_lossy().to_string();
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok((key, _)) = hkcu.create_subkey(r"Software\MarhSoft\MHFiles") {
+        let _ = key.set_value("ExePath", &exe_str);
+    }
     if let Ok((key, _)) = hkcu.create_subkey(r"Software\MarhSoft\MHZipy") {
         let _ = key.set_value("ExePath", &exe_str);
     }
@@ -231,7 +235,7 @@ fn sanitize_archive_stem(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim_end_matches(".zip").trim_end_matches(".ZIP").trim();
     if trimmed.is_empty() {
-        "MHZipy_Package".to_string()
+        "MHFiles_Package".to_string()
     } else {
         trimmed.to_string()
     }
@@ -242,7 +246,7 @@ fn create_package_zip(
     archive_name: &str,
     password: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let outbox_dir = std::env::temp_dir().join("MHZipy_MarhHub_Outbox");
+    let outbox_dir = std::env::temp_dir().join("MHFiles_MarhHub_Outbox");
     fs::create_dir_all(&outbox_dir).map_err(|e| format!("Failed to create outbox dir: {e}"))?;
 
     let stem = sanitize_archive_stem(archive_name);
@@ -412,7 +416,7 @@ pub async fn marhhub_safe_package_and_send(
             ))
         });
         let body_hint = if has_pw {
-            Some("Attached is an AES-256 encrypted ZIP package created by MHZipy.\nPlease request the password through a separate channel.".to_string())
+            Some("Attached is an AES-256 encrypted ZIP package created by MHFiles.\nPlease request the password through a separate channel.".to_string())
         } else {
             None
         };

@@ -23,7 +23,7 @@ interface MdToTextRulesModalProps {
 
 const SAMPLE_MARKDOWN = `# 프로젝트 진행 보고서
 ## 1. 개요 및 목표
-본 문서는 **MHZipy** 파일 관리자의 *핵심 마일스톤* 현황입니다. 자세한 내용은 [공식 문서](https://github.com)를 참조하십시오.
+본 문서는 **MHFiles** 파일 관리자의 *핵심 마일스톤* 현황입니다. 자세한 내용은 [공식 문서](https://github.com)를 참조하십시오.
 
 ## 2. 체크리스트 현황
 - [x] 고성능 MFT 볼륨 인덱싱 구현

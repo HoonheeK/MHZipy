@@ -240,7 +240,7 @@ catch {
     category: 'Default',
     parentId: 'folder_default',
     description: 'Lists file size, last modified time, and full path for selected files (or current folder).',
-    code: `# Uses $SelectedFiles (from MHZipy FileList) or lists $CurrentDir
+    code: `# Uses $SelectedFiles (from MHFiles FileList) or lists $CurrentDir
 if ($SelectedFiles.Count -gt 0) {
     $SelectedFiles | ForEach-Object { Get-Item -LiteralPath $_ } |
         Select-Object Name, @{N='Size(KB)';E={[math]::Round($_.Length/1KB, 2)}}, LastWriteTime, FullName |
@@ -1523,7 +1523,7 @@ const PowerShellManager: React.FC<PowerShellManagerProps> = ({
       category: 'Custom',
       parentId: targetParentId,
       description: '',
-      code: `# Available variables from MHZipy:\n# $CurrentDir    -> Current Working Directory\n# $SelectedFiles -> Array of selected file/folder paths\n\nWrite-Output "Working Dir: $CurrentDir"\n`,
+      code: `# Available variables from MHFiles:\n# $CurrentDir    -> Current Working Directory\n# $SelectedFiles -> Array of selected file/folder paths\n\nWrite-Output "Working Dir: $CurrentDir"\n`,
       updatedAt: Date.now(),
       itemKind: 'script',
     };
@@ -2299,7 +2299,7 @@ const PowerShellManager: React.FC<PowerShellManagerProps> = ({
             <span>{runnerMode ? 'RUNNER' : 'COMMAND STUDIO'}</span>
           </span>
           <span style={{ color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {runnerMode ? title : isCompact ? title : 'MHZipy Command Studio'}
+            {runnerMode ? title : isCompact ? title : 'MHFiles Command Studio'}
           </span>
           {!isCompact && (
             <span style={{ color: '#64748b', fontWeight: 400, fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
@@ -4826,7 +4826,7 @@ const PowerShellManager: React.FC<PowerShellManagerProps> = ({
               </button>
             </div>
             <div style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
-              These file/folder paths are passed from MHZipy FileExplorer into the PowerShell variable <code>$SelectedFiles</code> (one path per line):
+              These file/folder paths are passed from MHFiles FileExplorer into the PowerShell variable <code>$SelectedFiles</code> (one path per line):
             </div>
             <textarea
               value={selectedFiles.join('\n')}

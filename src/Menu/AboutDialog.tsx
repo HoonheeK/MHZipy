@@ -58,12 +58,12 @@ export default function AboutDialog({ isOpen, onClose, disableUpdateCheck, onTog
           <div style={{ width: '88px', height: '88px', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <img
               src="/app-icon.png"
-              alt="MHZipy Icon"
+              alt="MHFiles Icon"
               style={{ width: '84px', height: '84px', borderRadius: '18px', boxShadow: '0 8px 24px rgba(0,0,0,0.45)', objectFit: 'contain' }}
             />
           </div>
         </div>
-        <h2 style={{ margin: '0 0 8px 0', fontSize: '1.8rem', fontWeight: 600 }}>MHZipy</h2>
+        <h2 style={{ margin: '0 0 8px 0', fontSize: '1.8rem', fontWeight: 600 }}>MHFiles</h2>
         <p style={{ margin: '0 0 24px 0', color: '#94a3b8', fontSize: '1rem' }}>Version {version}</p>
         
         <div style={{ backgroundColor: '#0f172a', padding: '16px', borderRadius: '8px', marginBottom: '24px', fontSize: '0.9rem', color: '#cbd5e1', lineHeight: '1.5' }}>
@@ -74,7 +74,7 @@ export default function AboutDialog({ isOpen, onClose, disableUpdateCheck, onTog
         <div style={{ backgroundColor: '#0f172a', padding: '16px', borderRadius: '8px', marginBottom: '24px', textAlign: 'left' }}>
           <span style={{ fontSize: '1.05rem', fontWeight: 600, color: '#f8fafc', display: 'block', marginBottom: '8px' }}>App Updates</span>
           <p style={{ fontSize: '0.85rem', color: '#94a3b8', margin: '0 0 12px 0' }}>
-            Check if a newer version of MHZipy is available.
+            Check if a newer version of MHFiles is available.
           </p>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
             <button 

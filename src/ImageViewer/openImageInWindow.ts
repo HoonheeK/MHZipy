@@ -43,7 +43,7 @@ export const openImageInWindow = async (file: ImageFileTarget) => {
     const currentLang = i18n.language || 'en';
     const webview = new WebviewWindow(windowLabel, {
       url: `index.html?view=image-viewer&filePath=${encodeURIComponent(file.path)}&title=${encodeURIComponent(file.name)}&lang=${encodeURIComponent(currentLang)}`,
-      title: `${file.name} - MHZipy Image Viewer`,
+      title: `${file.name} - MHFiles Image Viewer`,
       width: 1120,
       height: 820,
       minWidth: 640,

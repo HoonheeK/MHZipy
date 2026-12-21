@@ -245,7 +245,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
   // 창 제목 업데이트
   useEffect(() => {
     if (currentVideo) {
-      const title = `${currentVideo.file_name} - MHZipy Video Player`;
+      const title = `${currentVideo.file_name} - MHFiles Video Player`;
       getCurrentWindow().setTitle(title).catch(() => {});
     }
   }, [currentVideo]);
@@ -660,7 +660,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
           <div className="titlebar-brand" data-tauri-drag-region>
             <Film size={16} color="#38bdf8" />
             <span className="titlebar-text" data-tauri-drag-region>
-              {currentVideo ? currentVideo.file_name : 'MHZipy Video Player'}
+              {currentVideo ? currentVideo.file_name : 'MHFiles Video Player'}
             </span>
             <span className="titlebar-badge">Player</span>
           </div>

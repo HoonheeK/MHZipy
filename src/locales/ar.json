@@ -62,7 +62,10 @@
     "useVideoPlayer": "استخدام مشغل الفيديو المدمج",
     "useVideoPlayerDesc": "فتح ملفات الفيديو بالمشغل المدمج افتراضيًا",
     "checkOnStartup": "التحقق من التحديثات عند بدء التشغيل",
-    "disableUpdateCheck": "عدم التحقق عند بدء التشغيل"
+    "disableUpdateCheck": "عدم التحقق عند بدء التشغيل",
+    "searchEnable": "تفعيل ميزة البحث (البحث الشامل عن الملفات)",
+    "mftIndexEnable": "تفعيل فهرس MFT (البحث الفوري - يتطلب صلاحيات المسؤول)",
+    "mftIndexDesc": "قم بإلغاء تحديد فهرس MFT للتشغيل بدون صلاحيات المسؤول (سيتم تعطيل البحث الفوري وفهرسة NTFS MFT؛ ويبقى البحث القياسي في المجلدات متاحًا). قم بإلغاء تحديد البحث لإخفاء شاشة البحث بالكامل."
   },
   "columns": {
     "name": "الاسم",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "تم تعطيل فهرس MFT في التفضيلات."
   },
   "viewer": {
     "minimize": "تصغير",

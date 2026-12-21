@@ -61,7 +61,7 @@ export const openExcelInWindow = async (
 
     const webview = new WebviewWindow(windowLabel, {
       url: `index.html?view=excel-viewer&filePath=${encodeURIComponent(file.path)}&title=${encodeURIComponent(file.name)}`,
-      title: `${file.name} — MHZipy Excel Preview`,
+      title: `${file.name} — MHFiles Excel Preview`,
       width: 1160,
       height: 760,
       minWidth: 640,
@@ -97,7 +97,7 @@ export const openEmptyExcelViewer = async (options?: { forceNewWindow?: boolean 
   try {
     new WebviewWindow(`excel-viewer-${Date.now()}`, {
       url: 'index.html?view=excel-viewer',
-      title: 'MHZipy Excel Preview',
+      title: 'MHFiles Excel Preview',
       width: 1160,
       height: 760,
       minWidth: 640,

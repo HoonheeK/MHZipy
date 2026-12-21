@@ -539,7 +539,7 @@ const SearchView = memo(function SearchView({
       setDialogState({
         open: true,
         title: 'MFT Indexing Error',
-        message: `An error occurred during MFT indexing:\n\n${String(error)}\n\n💡 Tip: Direct access to volume MFT (e.g., C:) may require running MHZipy as Administrator.`,
+        message: `An error occurred during MFT indexing:\n\n${String(error)}\n\n💡 Tip: Direct access to volume MFT (e.g., C:) may require running MHFiles as Administrator.`,
       });
     } finally {
       setIsIndexing(false);

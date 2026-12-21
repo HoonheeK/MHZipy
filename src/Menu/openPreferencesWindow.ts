@@ -24,7 +24,7 @@ export const openPreferencesWindow = async () => {
 
     new WebviewWindow('preferences', {
       url: 'index.html?view=preferences',
-      title: 'Preferences — MHZipy',
+      title: 'Preferences — MHFiles',
       width: 660,
       height: 620,
       minWidth: 480,

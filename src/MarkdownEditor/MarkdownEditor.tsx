@@ -539,7 +539,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
       try {
         const win = getCurrentWindow();
-        await win.setTitle(`${trimmed} - MHZipy Markdown Editor`);
+        await win.setTitle(`${trimmed} - MHFiles Markdown Editor`);
       } catch { }
 
       await emit('mhz-refresh-files');
@@ -2662,7 +2662,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                 e.stopPropagation();
                 handleStartRename();
               }}
-              title="Right-click for options (Open Folder in MHZipy, Rename) / Double-click to rename"
+              title="Right-click for options (Open Folder in MHFiles, Rename) / Double-click to rename"
             >
               {fileName}
             </span>
@@ -3771,7 +3771,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             onClick={handleOpenFolderInMHZipy}
           >
             <Folder size={14} className="icon" />
-            <span>Open Folder (MHZipy)</span>
+            <span>Open Folder (MHFiles)</span>
           </button>
           <button
             type="button"

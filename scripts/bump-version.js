@@ -29,7 +29,7 @@ async function run() {
     const notesKo = await question('업데이트 내용(한글)을 입력하세요 (엔터 시 기본 문구 사용): ');
     rl.close();
 
-    const finalNotesKo = notesKo.trim() || `MHZipy Version ${newVersion} Released!`;
+    const finalNotesKo = notesKo.trim() || `MHFiles Version ${newVersion} Released!`;
 
     console.log('\n업데이트 내용을 다른 언어로 번역중...');
     let notesEn = finalNotesKo;

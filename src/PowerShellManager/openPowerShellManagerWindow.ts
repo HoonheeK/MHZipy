@@ -66,7 +66,7 @@ export const openPowerShellManagerWindow = async (target: PowerShellManagerLaunc
 
     const webview = new WebviewWindow(PS_MANAGER_LABEL, {
       url: `index.html?${params.toString()}`,
-      title: '⚡ MHZipy Command Studio — PowerShell & App Launcher',
+      title: '⚡ MHFiles Command Studio — PowerShell & App Launcher',
       width: 1180,
       height: 780,
       minWidth: 760,
@@ -118,7 +118,7 @@ export const openPowerShellRunnerWindow = async (target: PowerShellRunnerLaunchT
 
     const webview = new WebviewWindow(windowLabel, {
       url: `index.html?${params.toString()}`,
-      title: `🚀 ${target.title || 'PowerShell Runner'} — MHZipy`,
+      title: `🚀 ${target.title || 'PowerShell Runner'} — MHFiles`,
       width: 900,
       height: 680,
       minWidth: 560,

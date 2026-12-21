@@ -211,7 +211,7 @@ export const LicenseDialog: React.FC<LicenseDialogProps> = ({
               <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600, color: '#f1f5f9' }}>
                 License & Activation
               </h3>
-              <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Manage MHZipy subscription & device registration</span>
+              <span style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Manage MHFiles subscription & device registration</span>
             </div>
           </div>
           <button

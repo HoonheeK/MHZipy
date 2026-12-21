@@ -267,7 +267,7 @@ impl MftIndex {
             )
             .map_err(|e| {
                 format!(
-                    "Failed to open volume handle (Administrator privileges required): {}.\nTo perform direct MFT reading, MHZipy must be run as Administrator.",
+                    "Failed to open volume handle (Administrator privileges required): {}.\nTo perform direct MFT reading, MHFiles must be run as Administrator.",
                     e
                 )
             })

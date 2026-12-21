@@ -62,7 +62,10 @@
     "useVideoPlayer": "Použít vestavěný přehrávač videa",
     "useVideoPlayerDesc": "Ve výchozím nastavení otevírat videa ve vestavěném přehrávači",
     "checkOnStartup": "Kontrolovat aktualizace při spuštění",
-    "disableUpdateCheck": "Nekontrolovat při spuštění"
+    "disableUpdateCheck": "Nekontrolovat při spuštění",
+    "searchEnable": "Povolit funkci vyhledávání (globální hledání souborů)",
+    "mftIndexEnable": "Povolit MFT index (okamžité hledání – vyžaduje oprávnění správce)",
+    "mftIndexDesc": "Zrušením zaškrtnutí MFT indexu lze aplikaci spustit bez oprávnění správce (okamžité hledání a indexování NTFS MFT budou zakázány; standardní hledání ve složkách zůstane dostupné). Zrušením zaškrtnutí vyhledávání se zobrazení hledání zcela skryje."
   },
   "columns": {
     "name": "Název",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "MFT index je v Předvolbách zakázán."
   },
   "viewer": {
     "minimize": "Minimalizovat",

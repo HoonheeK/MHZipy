@@ -62,7 +62,10 @@
     "useVideoPlayer": "Użyj wbudowanego odtwarzacza wideo",
     "useVideoPlayerDesc": "Domyślnie otwieraj wideo we wbudowanym odtwarzaczu",
     "checkOnStartup": "Sprawdzaj aktualizacje przy uruchomieniu",
-    "disableUpdateCheck": "Nie sprawdzaj przy uruchomieniu"
+    "disableUpdateCheck": "Nie sprawdzaj przy uruchomieniu",
+    "searchEnable": "Włącz funkcję wyszukiwania (Globalne wyszukiwanie plików)",
+    "mftIndexEnable": "Włącz indeks MFT (Wyszukiwanie błyskawiczne – wymaga uprawnień administratora)",
+    "mftIndexDesc": "Odznacz indeks MFT, aby uruchamiać aplikację bez uprawnień administratora (wyszukiwanie błyskawiczne i indeksowanie NTFS MFT zostaną wyłączone; standardowe wyszukiwanie w folderach pozostanie dostępne). Odznacz wyszukiwanie, aby całkowicie ukryć widok wyszukiwania."
   },
   "columns": {
     "name": "Nazwa",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "Indeks MFT jest wyłączony w Preferencjach."
   },
   "viewer": {
     "minimize": "Minimalizuj",

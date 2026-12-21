@@ -62,7 +62,10 @@
     "useVideoPlayer": "ໃຊ້ເຄື່ອງຫຼິ້ນວິດີໂອໃນຕົວ",
     "useVideoPlayerDesc": "ເປີດໄຟລ໌ວິດີໂອດ້ວຍເຄື່ອງຫຼິ້ນໃນຕົວເປັນຄ່າເລີ່ມຕົ້ນ",
     "checkOnStartup": "ກວດສອບການອັບເດດເມື່ອເລີ່ມຕົ້ນ",
-    "disableUpdateCheck": "ບໍ່ກວດສອບເມື່ອເລີ່ມຕົ້ນ"
+    "disableUpdateCheck": "ບໍ່ກວດສອບເມື່ອເລີ່ມຕົ້ນ",
+    "searchEnable": "ເປີດໃຊ້ງານຄຸນສົມບັດຄົ້ນຫາ (ຄົ້ນຫາໄຟລ໌ທົ່ວລະບົບ)",
+    "mftIndexEnable": "ເປີດໃຊ້ງານດັດຊະນີ MFT (ຄົ້ນຫາທັນທີ - ຕ້ອງການສິດຜູ້ດູແລລະບົບ)",
+    "mftIndexDesc": "ຍົກເລີກການເລືອກດັດຊະນີ MFT ເພື່ອໃຊ້ງານໂດຍບໍ່ຕ້ອງໃຊ້ສິດຜູ້ດູແລລະບົບ (ການຄົ້ນຫາທັນທີ ແລະ ການສ້າງດັດຊະນີ NTFS MFT ຈະຖືກປິດ; ການຄົ້ນຫາໂຟນເດີມາດຕະຖານຍັງໃຊ້ໄດ້). ຍົກເລີກການເລືອກຄົ້ນຫາເພື່ອເຊື່ອງໜ້າຈໍຄົ້ນຫາທັງໝົດ."
   },
   "columns": {
     "name": "ຊື່",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "ດັດຊະນີ MFT ຖືກປິດໃຊ້ງານໃນການຕັ້ງຄ່າ."
   },
   "viewer": {
     "minimize": "ຫຍໍ້ລົງ",

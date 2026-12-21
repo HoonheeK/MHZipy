@@ -62,7 +62,10 @@
     "useVideoPlayer": "မူလပါ ဗီဒီယိုဖွင့်စနစ်ကို အသုံးပြုရန်",
     "useVideoPlayerDesc": "ဗီဒီယိုဖိုင်များကို မူလပါ ဖွင့်စနစ်ဖြင့် ပုံသေဖွင့်ရန်",
     "checkOnStartup": "စတင်ချိန်တွင် အပ်ဒိတ်စစ်ရန်",
-    "disableUpdateCheck": "စတင်ချိန်တွင် မစစ်ပါနှင့်"
+    "disableUpdateCheck": "စတင်ချိန်တွင် မစစ်ပါနှင့်",
+    "searchEnable": "ရှာဖွေမှုလုပ်ဆောင်ချက်ကို ဖွင့်ရန် (ဖိုင်အားလုံးရှာဖွေခြင်း)",
+    "mftIndexEnable": "MFT Index ကို ဖွင့်ရန် (ချက်ချင်းရှာဖွေခြင်း - Administrator ခွင့်ပြုချက်လိုအပ်သည်)",
+    "mftIndexDesc": "Administrator ခွင့်ပြုချက်မလိုဘဲ အသုံးပြုရန် MFT Index ကို ပိတ်ထားနိုင်သည် (ချက်ချင်းရှာဖွေခြင်းနှင့် NTFS MFT indexing ကို ပိတ်ထားမည်ဖြစ်ပြီး ပုံမှန်ဖိုဒါရှာဖွေခြင်းကို ဆက်လက်အသုံးပြုနိုင်သည်)။ ရှာဖွေမှုမျက်နှာပြင်ကို လုံးဝဖျောက်ထားရန် ရှာဖွေမှုကို ပိတ်ပါ။"
   },
   "columns": {
     "name": "Nama",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "Preferences တွင် MFT Index ကို ပိတ်ထားပါသည်။"
   },
   "viewer": {
     "minimize": "ချုံ့ရန်",

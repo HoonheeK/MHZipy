@@ -62,7 +62,10 @@
     "useVideoPlayer": "Суулгасан видео тоглуулагч ашиглах",
     "useVideoPlayerDesc": "Видео файлыг үндсэндээ суулгасан тоглуулагчаар нээх",
     "checkOnStartup": "Эхлэхэд шинэчлэлт шалгах",
-    "disableUpdateCheck": "Эхлэхэд шалгахгүй"
+    "disableUpdateCheck": "Эхлэхэд шалгахгүй",
+    "searchEnable": "Хайлтын функцийг идэвхжүүлэх (Ерөнхий файл хайлт)",
+    "mftIndexEnable": "MFT индексийг идэвхжүүлэх (Шууд хайлт - Администраторын эрх шаардлагатай)",
+    "mftIndexDesc": "Администраторын эрхгүй ажиллуулах бол MFT индексийг идэвхгүй болгоно уу (Шууд хайлт болон NTFS MFT индексжүүлэлт идэвхгүй болох бөгөөд энгийн хавтасны хайлт хэвийн ажиллана). Хайлтын цонхыг бүрэн нуух бол Хайлтыг идэвхгүй болгоно уу."
   },
   "columns": {
     "name": "Нэр",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "MFT индекс Тохиргоонд идэвхгүй байна."
   },
   "viewer": {
     "minimize": "Багасгах",

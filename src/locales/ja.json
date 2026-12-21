@@ -62,7 +62,10 @@
     "useVideoPlayer": "内蔵動画プレーヤーを使用",
     "useVideoPlayerDesc": "動画ファイルを既定で内蔵プレーヤーで開きます",
     "checkOnStartup": "起動時に更新を確認",
-    "disableUpdateCheck": "起動時に確認しない"
+    "disableUpdateCheck": "起動時に確認しない",
+    "searchEnable": "検索機能を使用（グローバルファイル検索）",
+    "mftIndexEnable": "MFTインデックスを使用（高速検索 - 管理者権限が必要）",
+    "mftIndexDesc": "MFTインデックスをオフにすると管理者権限なしで実行でき、高速検索およびNTFS MFTインデックス作成が無効になります（通常のフォルダ検索は利用可能です）。検索機能をオフにすると検索画面自体が非表示になります。"
   },
   "columns": {
     "name": "名前",
@@ -189,7 +192,8 @@
     "searchingFor": "検索中",
     "searchResults": "検索結果:",
     "items": "項目",
-    "enterQuery": "検索クエリを入力してください"
+    "enterQuery": "検索クエリを入力してください",
+    "mftDisabledTooltip": "環境設定でMFTインデックスが無効になっています。"
   },
   "viewer": {
     "minimize": "最小化",

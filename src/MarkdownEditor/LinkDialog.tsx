@@ -371,7 +371,7 @@ export const LinkDialog: React.FC<LinkDialogProps> = ({
                 </label>
               )}
               <div className="mhz-md-link-file-hint">
-                Markdown, PDF, Image, and Video links open directly in MHZipy built-in viewers.
+                Markdown, PDF, Image, and Video links open directly in MHFiles built-in viewers.
               </div>
             </div>
           )}

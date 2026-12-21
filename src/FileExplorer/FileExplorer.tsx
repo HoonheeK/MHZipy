@@ -364,7 +364,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
   const confirmExternalPermissionOverride = useCallback(async (reasonMessage: string): Promise<boolean> => {
     const promptNote = t('explorer.externalPermissionPrompt', {
       defaultValue:
-        "This operation involves Windows File Explorer.\nDo you want to ignore MHZipy's folder permission and proceed anyway?",
+        "This operation involves Windows File Explorer.\nDo you want to ignore MHFiles's folder permission and proceed anyway?",
     });
     return showConfirm(
       `${t('explorer.permissionError', { defaultValue: 'Permission Error' })} (Windows File Explorer)`,
@@ -1066,7 +1066,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       new WebviewWindow(label, {
         url,
-        title: `MHZipy - ${urlPath || 'My PC'}`,
+        title: `MHFiles - ${urlPath || 'My PC'}`,
         // 메인 창(tauri.conf.json)과 동일하게 OS 네이티브 드롭을 꺼서 HTML5 Drag&Drop(창 간 포함)이 동작하도록 함
         dragDropEnabled: false,
         // 메인 창과 동일하게 OS 기본 타이틀바를 제거하고 앱 자체 Toolbar를 헤더로 사용

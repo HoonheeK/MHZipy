@@ -47,7 +47,7 @@ export const LicenseExpiredDialog: React.FC<LicenseExpiredDialogProps> = ({
           color: '#cbd5e1',
         }}
       >
-        Your trial or purchased license has expired. To continue using MHZipy,
+        Your trial or purchased license has expired. To continue using MHFiles,
         please purchase or enter a valid license.
       </p>
 

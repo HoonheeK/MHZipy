@@ -2,6 +2,6 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
-    mhzipy_lib::run()
+    mhfiles_lib::run()
 }
 

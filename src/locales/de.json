@@ -62,7 +62,10 @@
     "useVideoPlayer": "Integrierten Videoplayer verwenden",
     "useVideoPlayerDesc": "Videodateien standardmäßig im integrierten Player öffnen",
     "checkOnStartup": "Beim Start nach Updates suchen",
-    "disableUpdateCheck": "Beim Start nicht prüfen"
+    "disableUpdateCheck": "Beim Start nicht prüfen",
+    "searchEnable": "Suchfunktion aktivieren (Globale Dateisuche)",
+    "mftIndexEnable": "MFT-Index aktivieren (Sofortsuche – Administratorrechte erforderlich)",
+    "mftIndexDesc": "Deaktivieren Sie den MFT-Index, um die App ohne Administratorrechte auszuführen (Sofortsuche und NTFS-MFT-Indizierung werden deaktiviert; die Standard-Ordnersuche bleibt verfügbar). Deaktivieren Sie die Suche, um die Suchansicht vollständig auszublenden."
   },
   "columns": {
     "name": "Name",
@@ -189,7 +192,8 @@
     "searchingFor": "Suchen nach",
     "searchResults": "Suchergebnisse:",
     "items": "Elemente",
-    "enterQuery": "Geben Sie eine Suchanfrage ein"
+    "enterQuery": "Geben Sie eine Suchanfrage ein",
+    "mftDisabledTooltip": "MFT-Index ist in den Einstellungen deaktiviert."
   },
   "viewer": {
     "minimize": "Minimieren",

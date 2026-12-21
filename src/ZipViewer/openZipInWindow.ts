@@ -50,7 +50,7 @@ export const openZipInWindow = async (file: ZipFileTarget) => {
 
     const webview = new WebviewWindow(windowLabel, {
       url: `index.html?view=zip-viewer&filePath=${encodeURIComponent(file.path)}&title=${encodeURIComponent(file.name)}`,
-      title: `${file.name} - MHZipy ZIP Viewer`,
+      title: `${file.name} - MHFiles ZIP Viewer`,
       width: 760,
       height: 580,
       minWidth: 520,

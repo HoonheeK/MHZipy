@@ -46,8 +46,13 @@ pub fn get_device_id() -> String {
 
 fn get_registry_key() -> std::io::Result<RegKey> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu.create_subkey("Software\\MHZipy\\License")?;
+    let (key, _) = hkcu.create_subkey("Software\\MHFiles\\License")?;
     Ok(key)
+}
+
+fn get_legacy_registry_key() -> std::io::Result<RegKey> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    hkcu.open_subkey("Software\\MHZipy\\License")
 }
 
 fn get_deterministic_nonce(config: &LicenseConfig) -> [u8; 12] {
@@ -99,6 +104,16 @@ pub fn load_config(_app: &AppHandle) -> LicenseConfig {
     if let Ok(key) = get_registry_key() {
         if let Ok(token) = key.get_value::<String, _>("Token") {
             if let Some(config) = decrypt_config(&token) {
+                return config;
+            }
+        }
+    }
+
+    // Migrate existing MHZipy license token if present
+    if let Ok(legacy_key) = get_legacy_registry_key() {
+        if let Ok(token) = legacy_key.get_value::<String, _>("Token") {
+            if let Some(config) = decrypt_config(&token) {
+                save_config(_app, &config);
                 return config;
             }
         }

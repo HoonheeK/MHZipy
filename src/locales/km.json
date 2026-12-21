@@ -62,7 +62,10 @@
     "useVideoPlayer": "ប្រើកម្មវិធីចាក់វីដេអូដែលភ្ជាប់មកជាមួយ",
     "useVideoPlayerDesc": "បើកឯកសារវីដេអូដោយកម្មវិធីចាក់ដែលភ្ជាប់មកជាមួយតាមលំនាំដើម",
     "checkOnStartup": "ពិនិត្យបច្ចុប្បន្នភាពពេលចាប់ផ្តើម",
-    "disableUpdateCheck": "កុំពិនិត្យពេលចាប់ផ្តើម"
+    "disableUpdateCheck": "កុំពិនិត្យពេលចាប់ផ្តើម",
+    "searchEnable": "បើកមុខងារស្វែងរក (ស្វែងរកឯកសារទូទាំងប្រព័ន្ធ)",
+    "mftIndexEnable": "បើកសន្ទស្សន៍ MFT (ស្វែងរកភ្លាមៗ - ត្រូវការសិទ្ធិអ្នកគ្រប់គ្រង)",
+    "mftIndexDesc": "ដោះធីកសន្ទស្សន៍ MFT ដើម្បីដំណើរការដោយគ្មានសិទ្ធិអ្នកគ្រប់គ្រង (ការស្វែងរកភ្លាមៗ និងការបង្កើតសន្ទស្សន៍ NTFS MFT នឹងត្រូវបានបិទ ប៉ុន្តែការស្វែងរកថតធម្មតានៅតែប្រើបាន)។ ដោះធីកការស្វែងរកដើម្បីលាក់ទិដ្ឋភាពស្វែងរកទាំងស្រុង។"
   },
   "columns": {
     "name": "ឈ្មោះ",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "សន្ទស្សន៍ MFT ត្រូវបានបិទនៅក្នុងការកំណត់។"
   },
   "viewer": {
     "minimize": "បង្រួម",

@@ -62,7 +62,10 @@
     "useVideoPlayer": "Yerleşik Video Oynatıcıyı Kullan",
     "useVideoPlayerDesc": "Video dosyalarını varsayılan olarak yerleşik oynatıcıda aç",
     "checkOnStartup": "Başlangıçta güncellemeleri denetle",
-    "disableUpdateCheck": "Başlangıçta denetleme"
+    "disableUpdateCheck": "Başlangıçta denetleme",
+    "searchEnable": "Arama Özelliğini Etkinleştir (Genel Dosya Arama)",
+    "mftIndexEnable": "MFT Dizinini Etkinleştir (Anında Arama - Yönetici Yetkisi Gerekir)",
+    "mftIndexDesc": "Yönetici yetkisi olmadan çalıştırmak için MFT Dizini işaretini kaldırın (Anında Arama ve NTFS MFT dizinleme devre dışı bırakılır; standart klasör araması kullanılabilir kalır). Arama görünümünü tamamen gizlemek için Arama işaretini kaldırın."
   },
   "columns": {
     "name": "Ad",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "MFT Dizini Tercihlerde devre dışı bırakıldı."
   },
   "viewer": {
     "minimize": "Simge Durumuna Küçült",

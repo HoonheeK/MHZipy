@@ -475,10 +475,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             onMouseMove={handleBrandMouseMove}
             onMouseUp={handleBrandMouseUp}
             onClick={handleBrandClick}
-            title="MHZipy Menu (Click: Open Menu, Drag: Move Window)"
+            title="MHFiles Menu (Click: Open Menu, Drag: Move Window)"
           >
-            <img src={logoImg} alt="MHZipy" className="brand-app-icon" />
-            <span className="brand-title">MHZipy</span>
+            <img src={logoImg} alt="MHFiles" className="brand-app-icon" />
+            <span className="brand-title">MHFiles</span>
             <ChevronDown size={13} className="brand-arrow" />
           </button>
 
@@ -520,7 +520,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 }}
               >
                 <Info size={15} />
-                <span className="menu-text">{t('menu.about', 'About MHZipy')}</span>
+                <span className="menu-text">{t('menu.about', 'About MHFiles')}</span>
               </button>
 
               <button

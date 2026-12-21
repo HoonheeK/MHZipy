@@ -62,7 +62,10 @@
     "useVideoPlayer": "Dùng trình phát video tích hợp",
     "useVideoPlayerDesc": "Mặc định mở tệp video bằng trình phát tích hợp",
     "checkOnStartup": "Kiểm tra cập nhật khi khởi động",
-    "disableUpdateCheck": "Không kiểm tra khi khởi động"
+    "disableUpdateCheck": "Không kiểm tra khi khởi động",
+    "searchEnable": "Bật tính năng tìm kiếm (Tìm kiếm tệp toàn cục)",
+    "mftIndexEnable": "Bật chỉ mục MFT (Tìm kiếm tức thì - Yêu cầu quyền Quản trị viên)",
+    "mftIndexDesc": "Bỏ chọn Chỉ mục MFT để chạy không cần quyền Quản trị viên (Tìm kiếm tức thì và lập chỉ mục NTFS MFT sẽ bị tắt; tìm kiếm thư mục tiêu chuẩn vẫn khả dụng). Bỏ chọn Tìm kiếm để ẩn hoàn toàn màn hình tìm kiếm."
   },
   "columns": {
     "name": "Tên",
@@ -189,7 +192,8 @@
     "searchingFor": "Đang tìm kiếm",
     "searchResults": "Kết quả tìm kiếm:",
     "items": "mục",
-    "enterQuery": "Nhập truy vấn để bắt đầu"
+    "enterQuery": "Nhập truy vấn để bắt đầu",
+    "mftDisabledTooltip": "Chỉ mục MFT đã bị tắt trong Tùy chọn."
   },
   "viewer": {
     "minimize": "Thu nhỏ",

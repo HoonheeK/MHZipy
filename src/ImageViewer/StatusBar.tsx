@@ -26,7 +26,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <span>{t('viewer.ready', { defaultValue: 'Ready' })}</span>
         </div>
         <div className="mhz-iv-status-right">
-          <span>MHZipy Image Viewer</span>
+          <span>MHFiles Image Viewer</span>
         </div>
       </footer>
     );

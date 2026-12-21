@@ -308,7 +308,7 @@ export const ExcelViewer: React.FC<ExcelViewerProps> = ({ initialFilePath }) => 
 
   // Update OS window title when active tab changes
   useEffect(() => {
-    const title = activeTab ? `${activeTab.name} — MHZipy Excel Preview` : 'MHZipy Excel Preview';
+    const title = activeTab ? `${activeTab.name} — MHFiles Excel Preview` : 'MHFiles Excel Preview';
     getCurrentWindow().setTitle(title).catch(() => {});
   }, [activeTab]);
 
@@ -736,7 +736,7 @@ export const ExcelViewer: React.FC<ExcelViewerProps> = ({ initialFilePath }) => 
           />
           <span className="excel-title-badge">EXCEL PREVIEW</span>
           <span className="excel-title-text" title={activeTab?.filePath || ''}>
-            {activeTab ? activeTab.name : 'MHZipy Excel Preview'}
+            {activeTab ? activeTab.name : 'MHFiles Excel Preview'}
           </span>
         </div>
 
@@ -1001,13 +1001,13 @@ export const ExcelViewer: React.FC<ExcelViewerProps> = ({ initialFilePath }) => 
                 style={{ width: 48, height: 48, objectFit: 'contain' }}
               />
               <div style={{ fontSize: '16px', fontWeight: 700, color: '#f8fafc' }}>
-                MHZipy Excel Preview
+                MHFiles Excel Preview
               </div>
               <div style={{ fontSize: '13px', color: '#94a3b8', lineHeight: 1.5 }}>
                 Drag &amp; drop Excel / CSV files here (<code>.xlsx</code>, <code>.xls</code>,{' '}
                 <code>.xlsm</code>, <code>.xlsb</code>, <code>.ods</code>, <code>.csv</code>)
                 <br />
-                or open from MHZipy File List.
+                or open from MHFiles File List.
               </div>
             </div>
           </div>

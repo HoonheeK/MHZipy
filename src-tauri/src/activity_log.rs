@@ -20,7 +20,7 @@ static LOG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 fn default_log_dir(app: &tauri::AppHandle) -> PathBuf {
     app.path()
         .app_config_dir()
-        .unwrap_or_else(|_| std::env::temp_dir().join("MHZipy"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("MHFiles"))
         .join("logs")
 }
 
@@ -28,7 +28,7 @@ fn config_lock() -> &'static Mutex<ActivityLogConfig> {
     LOG_CONFIG.get_or_init(|| {
         Mutex::new(ActivityLogConfig {
             enabled: true,
-            log_dir: std::env::temp_dir().join("MHZipy").join("logs"),
+            log_dir: std::env::temp_dir().join("MHFiles").join("logs"),
             max_file_bytes: DEFAULT_MAX_FILE_MB * 1024 * 1024,
         })
     })
@@ -77,7 +77,7 @@ pub fn init_from_app(app: &tauri::AppHandle) {
 /// Resolve the active `.log` file for today, splitting into `_001`, `_002`, ... when size exceeds `max_bytes`.
 fn resolve_active_log_file(dir: &Path, max_bytes: u64) -> PathBuf {
     let date_str = Local::now().format("%Y-%m-%d").to_string();
-    let base = dir.join(format!("mhzipy_{}.log", date_str));
+    let base = dir.join(format!("mhfiles_{}.log", date_str));
     let is_under_limit = |p: &Path| -> bool {
         match fs::metadata(p) {
             Ok(meta) => meta.len() < max_bytes,
@@ -90,13 +90,13 @@ fn resolve_active_log_file(dir: &Path, max_bytes: u64) -> PathBuf {
     }
 
     for idx in 1..=9999u32 {
-        let candidate = dir.join(format!("mhzipy_{}_{:03}.log", date_str, idx));
+        let candidate = dir.join(format!("mhfiles_{}_{:03}.log", date_str, idx));
         if is_under_limit(&candidate) {
             return candidate;
         }
     }
 
-    dir.join(format!("mhzipy_{}_overflow.log", date_str))
+    dir.join(format!("mhfiles_{}_overflow.log", date_str))
 }
 
 /// Append a single English activity log line to the active `.log` file.

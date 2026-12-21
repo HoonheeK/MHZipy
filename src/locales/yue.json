@@ -62,7 +62,10 @@
     "useVideoPlayer": "使用內置影片播放器",
     "useVideoPlayerDesc": "預設用內置影片播放器開影片檔案",
     "checkOnStartup": "啟動時檢查更新",
-    "disableUpdateCheck": "啟動時唔檢查"
+    "disableUpdateCheck": "啟動時唔檢查",
+    "searchEnable": "啟用搜尋功能（全機檔案搜尋）",
+    "mftIndexEnable": "啟用 MFT 索引（即時搜尋 - 需要系統管理員權限）",
+    "mftIndexDesc": "取消剔選 MFT 索引即可免管理員權限執行（即時搜尋同 NTFS MFT 索引會停用，但一般資料夾搜尋仍然可以用）。取消剔選搜尋功能就會完全隱藏搜尋畫面。"
   },
   "columns": {
     "name": "名稱",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "MFT 索引已喺偏好設定度停用。"
   },
   "viewer": {
     "minimize": "最小化",

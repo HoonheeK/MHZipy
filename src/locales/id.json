@@ -62,7 +62,10 @@
     "useVideoPlayer": "Gunakan Pemutar Video Bawaan",
     "useVideoPlayerDesc": "Buka file video dengan pemutar bawaan secara default",
     "checkOnStartup": "Periksa pembaruan saat memulai",
-    "disableUpdateCheck": "Jangan periksa saat memulai"
+    "disableUpdateCheck": "Jangan periksa saat memulai",
+    "searchEnable": "Aktifkan Fitur Pencarian (Pencarian File Global)",
+    "mftIndexEnable": "Aktifkan Indeks MFT (Pencarian Instan - Memerlukan Administrator)",
+    "mftIndexDesc": "Hapus centang Indeks MFT untuk menjalankan tanpa hak Administrator (Pencarian Instan & pengindeksan NTFS MFT akan dinonaktifkan; pencarian folder standar tetap tersedia). Hapus centang Pencarian untuk menyembunyikan tampilan pencarian sepenuhnya."
   },
   "columns": {
     "name": "Name",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "Indeks MFT dinonaktifkan di Preferensi."
   },
   "viewer": {
     "minimize": "Perkecil",

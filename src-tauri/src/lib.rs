@@ -1526,7 +1526,7 @@ fn copy_files_to_clipboard(paths: Vec<String>, is_cut: Option<bool>) -> Result<(
 
                 // MHZipy 내부 클립보드 마커 기록
                 if let Some(hm) = h_internal_marker {
-                    let marker_wide: Vec<u16> = OsStr::new("MHZipy Internal Clipboard")
+                    let marker_wide: Vec<u16> = OsStr::new("MHFiles Internal Clipboard")
                         .encode_wide()
                         .chain(std::iter::once(0))
                         .collect();
@@ -1618,7 +1618,7 @@ fn get_clipboard_files_with_op() -> Result<ClipboardFilesInfo, String> {
                     }
 
                     // MHZipy 내부에서 복사/잘라내기한 클립보드인지 확인
-                    let marker_wide: Vec<u16> = OsStr::new("MHZipy Internal Clipboard")
+                    let marker_wide: Vec<u16> = OsStr::new("MHFiles Internal Clipboard")
                         .encode_wide()
                         .chain(std::iter::once(0))
                         .collect();
@@ -2547,7 +2547,8 @@ fn is_auto_start_enabled() -> bool {
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if let Ok(key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") {
-            return key.get_value::<String, _>("MHZipy").is_ok();
+            return key.get_value::<String, _>("MHFiles").is_ok()
+                || key.get_value::<String, _>("MHZipy").is_ok();
         }
     }
     false
@@ -2568,9 +2569,11 @@ fn set_auto_start(enable: bool) {
                 // 현재 실행 파일 경로를 레지스트리에 등록
                 if let Ok(exe_path) = std::env::current_exe() {
                     let val = format!("\"{}\" --autostart", exe_path.to_string_lossy());
-                    let _ = key.set_value("MHZipy", &val);
+                    let _ = key.set_value("MHFiles", &val);
+                    let _ = key.delete_value("MHZipy");
                 }
             } else {
+                let _ = key.delete_value("MHFiles");
                 let _ = key.delete_value("MHZipy");
             }
         }
@@ -3006,8 +3009,8 @@ fn try_forward_to_running_instance() -> bool {
             .collect()
     };
 
-    let class_name = encode_wide("com.marh-sw.mhzipy-sic");
-    let window_name = encode_wide("com.marh-sw.mhzipy-siw");
+    let class_name = encode_wide("com.marh-sw.mhfiles-sic");
+    let window_name = encode_wide("com.marh-sw.mhfiles-siw");
 
     unsafe {
         let hwnd = FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR(window_name.as_ptr()));
@@ -3403,7 +3406,7 @@ fn open_markdown_viewer_ex(
                     if let Ok(mut active) = active_md_window_slot().lock() {
                         *active = Some(existing_label.clone());
                     }
-                    let _ = existing_win.set_title(&format!("{} - MHZipy Markdown Editor", title));
+                    let _ = existing_win.set_title(&format!("{} - MHFiles Markdown Editor", title));
                     focus_webview_window(&existing_win);
                     let _ = app.emit_to(
                         &existing_label,
@@ -3450,7 +3453,7 @@ fn open_markdown_viewer_ex(
             if let Ok(mut active) = active_md_window_slot().lock() {
                 *active = Some(label.clone());
             }
-            let _ = win.set_title(&format!("{} - MHZipy Markdown Editor", title));
+            let _ = win.set_title(&format!("{} - MHFiles Markdown Editor", title));
             let md_icon_kind = icon::icon_kind_for_path(&clean_path).unwrap_or("md");
             icon::apply_window_icon_by_kind(&win, md_icon_kind);
             focus_webview_window(&win);
@@ -3485,7 +3488,7 @@ fn open_markdown_viewer_ex(
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
         .initialization_script(&init_script)
-        .title(format!("{} - MHZipy Markdown Editor", title))
+        .title(format!("{} - MHFiles Markdown Editor", title))
         .inner_size(1080.0, 760.0)
         .min_inner_size(600.0, 400.0)
         .decorations(false)
@@ -3554,7 +3557,7 @@ fn open_empty_markdown_editor_window(app: AppHandle, force_new_window: Option<bo
             tauri::WebviewUrl::App(std::path::PathBuf::from("index.html?view=markdown-editor")),
         )
         .initialization_script(init_script)
-        .title("MHZipy Markdown Editor")
+        .title("MHFiles Markdown Editor")
         .inner_size(1080.0, 760.0)
         .min_inner_size(600.0, 400.0)
         .decorations(false)
@@ -3631,7 +3634,7 @@ fn open_image_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>)
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
         .initialization_script(&init_script)
-        .title(format!("{} - MHZipy Image Viewer", title))
+        .title(format!("{} - MHFiles Image Viewer", title))
         .inner_size(1120.0, 820.0)
         .min_inner_size(640.0, 480.0)
         .decorations(false)
@@ -3688,7 +3691,7 @@ fn open_video_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>)
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
         .initialization_script(&init_script)
-        .title(format!("{} - MHZipy Video Player", title))
+        .title(format!("{} - MHFiles Video Player", title))
         .inner_size(1060.0, 680.0)
         .min_inner_size(540.0, 380.0)
         .decorations(false)
@@ -3747,7 +3750,7 @@ fn open_zip_viewer(app: &AppHandle, file_path: &str, file_title: Option<&str>) {
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
         .initialization_script(&init_script)
-        .title(format!("{} - MHZipy ZIP Viewer", title))
+        .title(format!("{} - MHFiles ZIP Viewer", title))
         .inner_size(760.0, 580.0)
         .min_inner_size(520.0, 380.0)
         .decorations(false)
@@ -4169,7 +4172,7 @@ fn open_preferences_window(app: AppHandle) {
             tauri::WebviewUrl::App(std::path::PathBuf::from("index.html?view=preferences")),
         )
         .initialization_script(init_script)
-        .title("Preferences — MHZipy")
+        .title("Preferences — MHFiles")
         .inner_size(660.0, 620.0)
         .min_inner_size(480.0, 440.0)
         .decorations(false)
@@ -4272,7 +4275,7 @@ fn open_excel_preview_window(
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
         .initialization_script(&init_script)
-        .title(format!("{} — MHZipy Excel Preview", display_title))
+        .title(format!("{} — MHFiles Excel Preview", display_title))
         .inner_size(1160.0, 760.0)
         .min_inner_size(640.0, 440.0)
         .decorations(false)
@@ -4329,7 +4332,7 @@ fn open_empty_excel_viewer_window(app: AppHandle, force_new_window: Option<bool>
             tauri::WebviewUrl::App(std::path::PathBuf::from("index.html?view=excel-viewer")),
         )
         .initialization_script(init_script)
-        .title("MHZipy Excel Preview")
+        .title("MHFiles Excel Preview")
         .inner_size(1160.0, 760.0)
         .min_inner_size(640.0, 440.0)
         .decorations(false)
@@ -4392,7 +4395,7 @@ fn open_powershell_manager_cli(app: &AppHandle, script_path: &str) {
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
         .initialization_script(&init_script)
-        .title("⚡ MHZipy Command Studio — PowerShell & App Launcher")
+        .title("⚡ MHFiles Command Studio — PowerShell & App Launcher")
         .inner_size(1180.0, 780.0)
         .min_inner_size(760.0, 520.0)
         .decorations(false)
@@ -4439,7 +4442,7 @@ fn spawn_additional_explorer_window(
             &label,
             tauri::WebviewUrl::App(std::path::PathBuf::from(query)),
         )
-        .title(format!("MHZipy - {}", folder))
+        .title(format!("MHFiles - {}", folder))
         .inner_size(1280.0, 960.0)
         .disable_drag_drop_handler()
         .decorations(false)
@@ -4578,13 +4581,13 @@ fn register_windows_file_associations() {
 
     // 이미 동일한 실행 경로와 버전으로 등록되어 있으면 90여 개 레지스트리 재기록을 생략
     let already_registered = classes
-        .open_subkey("Applications\\mhzipy.exe\\shell\\open\\command")
+        .open_subkey("Applications\\mhfiles.exe\\shell\\open\\command")
         .ok()
         .and_then(|k| k.get_value::<String, _>("").ok())
         .map(|v| v == open_cmd)
         .unwrap_or(false)
         && classes
-            .open_subkey("MHZipy.AssocFile")
+            .open_subkey("MHFiles.AssocFile")
             .ok()
             .and_then(|k| k.get_value::<String, _>("AssocVersion").ok())
             .map(|v| v == ASSOC_VERSION)
@@ -4594,43 +4597,43 @@ fn register_windows_file_associations() {
         return;
     }
 
-    // 1. Applications\mhzipy.exe 등록
-    if let Ok((app_key, _)) = classes.create_subkey("Applications\\mhzipy.exe") {
-        let _ = app_key.set_value("FriendlyAppName", &"MHZipy");
+    // 1. Applications\mhfiles.exe 등록
+    if let Ok((app_key, _)) = classes.create_subkey("Applications\\mhfiles.exe") {
+        let _ = app_key.set_value("FriendlyAppName", &"MHFiles");
 
-        if let Ok((cmd_key, _)) = classes.create_subkey("Applications\\mhzipy.exe\\shell\\open\\command") {
+        if let Ok((cmd_key, _)) = classes.create_subkey("Applications\\mhfiles.exe\\shell\\open\\command") {
             let _ = cmd_key.set_value("", &open_cmd);
         }
 
-        if let Ok((supported_key, _)) = classes.create_subkey("Applications\\mhzipy.exe\\SupportedTypes") {
+        if let Ok((supported_key, _)) = classes.create_subkey("Applications\\mhfiles.exe\\SupportedTypes") {
             for ext in all_exts {
                 let _ = supported_key.set_value(ext, &"");
             }
         }
     }
 
-    // 2. ProgID: MHZipy.AssocFile 등록
-    if let Ok((prog_key, _)) = classes.create_subkey("MHZipy.AssocFile") {
-        let _ = prog_key.set_value("", &"MHZipy Document");
-        let _ = prog_key.set_value("FriendlyTypeName", &"MHZipy Document");
-        if let Ok((cmd_key, _)) = classes.create_subkey("MHZipy.AssocFile\\shell\\open\\command") {
+    // 2. ProgID: MHFiles.AssocFile 등록
+    if let Ok((prog_key, _)) = classes.create_subkey("MHFiles.AssocFile") {
+        let _ = prog_key.set_value("", &"MHFiles Document");
+        let _ = prog_key.set_value("FriendlyTypeName", &"MHFiles Document");
+        if let Ok((cmd_key, _)) = classes.create_subkey("MHFiles.AssocFile\\shell\\open\\command") {
             let _ = cmd_key.set_value("", &open_cmd);
         }
     }
 
     // 3. 각 확장자의 OpenWithList 및 OpenWithProgids 에 등록
     for ext in all_exts {
-        let open_with_list_path = format!("{}\\OpenWithList\\mhzipy.exe", ext);
+        let open_with_list_path = format!("{}\\OpenWithList\\mhfiles.exe", ext);
         let _ = classes.create_subkey(&open_with_list_path);
 
         let open_with_progids_path = format!("{}\\OpenWithProgids", ext);
         if let Ok((progids_key, _)) = classes.create_subkey(&open_with_progids_path) {
-            let _ = progids_key.set_value("MHZipy.AssocFile", &"");
+            let _ = progids_key.set_value("MHFiles.AssocFile", &"");
         }
     }
 
     // 모든 키 등록 완료 후 버전 마커 기록
-    if let Ok((prog_key, _)) = classes.create_subkey("MHZipy.AssocFile") {
+    if let Ok((prog_key, _)) = classes.create_subkey("MHFiles.AssocFile") {
         let _ = prog_key.set_value("AssocVersion", &ASSOC_VERSION);
     }
 }
@@ -5628,7 +5631,7 @@ fn open_safe_web_folder_window(
 
     function openInspectorModal() {{
         if (SAFETY_LEVEL === 'download_only') {{
-            showGuardToast('🟢 This folder is configured as "Download Only". Change its safety level in MHZipy if you need to upload.', true);
+            showGuardToast('🟢 This folder is configured as "Download Only". Change its safety level in MHFiles if you need to upload.', true);
             return;
         }}
         let modal = document.getElementById('mhzipy-inspector-modal');
@@ -5933,7 +5936,7 @@ fn open_safe_web_folder_window(
 
         const pill = document.createElement('button');
         pill.id = 'mhzipy-collapsed-pill';
-        pill.title = 'Click to expand MHZipy Web Folder Safety Bar';
+        pill.title = 'Click to expand MHFiles Web Folder Safety Bar';
         pill.style.cssText = 'position:fixed;bottom:14px;right:14px;z-index:2147483645;background:#0f172a;border:1px solid #38bdf8;color:#f8fafc;padding:6px 12px;border-radius:999px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:11.5px;font-weight:700;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.5);display:none;align-items:center;gap:6px;opacity:0.9;';
         pill.textContent = '🛡️ Safe Guard ▼';
         pill.onclick = () => {{
@@ -6035,7 +6038,7 @@ fn open_safe_web_folder_window(
             &label,
             tauri::WebviewUrl::External(parsed_url),
         )
-        .title(format!("🌐 {} — MHZipy Safe Web Folder", name))
+        .title(format!("🌐 {} — MHFiles Safe Web Folder", name))
         .inner_size(1220.0, 860.0)
         .min_inner_size(700.0, 500.0)
         .decorations(true)
@@ -6268,7 +6271,7 @@ fn attach_web_folder_download_manager(
                                         &popup_label,
                                         tauri::WebviewUrl::External(parsed),
                                     )
-                                    .title("🌐 MHZipy Web View")
+                                    .title("🌐 MHFiles Web View")
                                     .inner_size(1220.0, 860.0)
                                     .min_inner_size(640.0, 480.0)
                                     .decorations(true)
@@ -7280,14 +7283,14 @@ async fn launch_external_app(
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
-/// 첫 업데이트 시 구 앱 식별자(`com.marho-soft.mhzipy`)의 설정·인덱스·WebView2 데이터를
-/// 신규 폴더(`com.marh-sw.mhzipy`)로 1회 안전하게 마이그레이션합니다.
+/// 첫 업데이트 시 구 앱 식별자(`com.marh-sw.mhzipy`, `com.marho-soft.mhzipy`)의 설정·인덱스·WebView2 데이터를
+/// 신규 폴더(`com.marh-sw.mhfiles`)로 1회 안전하게 마이그레이션합니다.
 /// WebView2가 초기화되기 전에 실행되어야 `Local Storage` / `IndexedDB` 파일이 잠기지 않고 복사됩니다.
 #[cfg(target_os = "windows")]
 fn migrate_legacy_app_data() {
-    const OLD_ID: &str = "com.marho-soft.mhzipy";
-    const NEW_ID: &str = "com.marh-sw.mhzipy";
-    const MARKER: &str = ".migrated_from_marho_soft";
+    const LEGACY_IDS: &[&str] = &["com.marh-sw.mhzipy", "com.marho-soft.mhzipy"];
+    const NEW_ID: &str = "com.marh-sw.mhfiles";
+    const MARKER: &str = ".migrated_to_mhfiles";
 
     fn copy_dir_missing_recursive(src: &std::path::Path, dst: &std::path::Path) {
         if !src.is_dir() {
@@ -7312,52 +7315,70 @@ fn migrate_legacy_app_data() {
 
     // 1. Roaming AppData (%APPDATA%): config.json, ps_manager.json, mft_index.bin 등
     if let Ok(app_data) = std::env::var("APPDATA") {
-        let old_dir = std::path::PathBuf::from(&app_data).join(OLD_ID);
         let new_dir = std::path::PathBuf::from(&app_data).join(NEW_ID);
         let marker_path = new_dir.join(MARKER);
 
-        if old_dir.is_dir() && !marker_path.exists() {
-            copy_dir_missing_recursive(&old_dir, &new_dir);
-            let _ = std::fs::write(&marker_path, "migrated");
+        if !marker_path.exists() {
+            let mut migrated = false;
+            for old_id in LEGACY_IDS {
+                let old_dir = std::path::PathBuf::from(&app_data).join(old_id);
+                if old_dir.is_dir() {
+                    copy_dir_missing_recursive(&old_dir, &new_dir);
+                    migrated = true;
+                    break;
+                }
+            }
+            if migrated {
+                let _ = std::fs::write(&marker_path, "migrated");
+            }
         }
     }
 
     // 2. Local AppData (%LOCALAPPDATA%): WebView2 Local Storage / IndexedDB 및 로컬 설정
     // (Quick Access, 검색 프리셋, Markdown Editor 세션/규칙, PDFViewerDB 등 보존)
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let old_dir = std::path::PathBuf::from(&local_app_data).join(OLD_ID);
         let new_dir = std::path::PathBuf::from(&local_app_data).join(NEW_ID);
         let marker_path = new_dir.join(MARKER);
 
-        if old_dir.is_dir() && !marker_path.exists() {
-            let _ = std::fs::create_dir_all(&new_dir);
+        if !marker_path.exists() {
+            let mut migrated = false;
+            for old_id in LEGACY_IDS {
+                let old_dir = std::path::PathBuf::from(&local_app_data).join(old_id);
+                if old_dir.is_dir() {
+                    let _ = std::fs::create_dir_all(&new_dir);
 
-            // 최상위 파일 복사 (예: 구 config.json 등)
-            if let Ok(entries) = std::fs::read_dir(&old_dir) {
-                for entry in entries.flatten() {
-                    let src_path = entry.path();
-                    if src_path.is_file() {
-                        let dst_path = new_dir.join(entry.file_name());
-                        if !dst_path.exists() {
-                            let _ = std::fs::copy(&src_path, &dst_path);
+                    // 최상위 파일 복사 (예: 구 config.json 등)
+                    if let Ok(entries) = std::fs::read_dir(&old_dir) {
+                        for entry in entries.flatten() {
+                            let src_path = entry.path();
+                            if src_path.is_file() {
+                                let dst_path = new_dir.join(entry.file_name());
+                                if !dst_path.exists() {
+                                    let _ = std::fs::copy(&src_path, &dst_path);
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            // WebView2 프로필에서 캐시를 제외한 사용자 데이터만 선별 복사
-            let old_default = old_dir.join("EBWebView").join("Default");
-            let new_default = new_dir.join("EBWebView").join("Default");
-            if old_default.is_dir() && !new_default.exists() {
-                for sub in ["Local Storage", "IndexedDB"] {
-                    let src_sub = old_default.join(sub);
-                    if src_sub.is_dir() {
-                        copy_dir_missing_recursive(&src_sub, &new_default.join(sub));
+                    // WebView2 프로필에서 캐시를 제외한 사용자 데이터만 선별 복사
+                    let old_default = old_dir.join("EBWebView").join("Default");
+                    let new_default = new_dir.join("EBWebView").join("Default");
+                    if old_default.is_dir() && !new_default.exists() {
+                        for sub in ["Local Storage", "IndexedDB"] {
+                            let src_sub = old_default.join(sub);
+                            if src_sub.is_dir() {
+                                copy_dir_missing_recursive(&src_sub, &new_default.join(sub));
+                            }
+                        }
                     }
+
+                    migrated = true;
+                    break;
                 }
             }
-
-            let _ = std::fs::write(&marker_path, "migrated");
+            if migrated {
+                let _ = std::fs::write(&marker_path, "migrated");
+            }
         }
     }
 }
@@ -7466,7 +7487,7 @@ pub fn run() {
                 let auto_start_ref = auto_start_i.clone();
                 let _tray = TrayIconBuilder::new()
                     .icon(app.default_window_icon().unwrap().clone())
-                    .tooltip("MHZipy (Ctrl+Shift+Z)")
+                    .tooltip("MHFiles (Ctrl+Shift+Z)")
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(move |app, event| match event.id.as_ref() {

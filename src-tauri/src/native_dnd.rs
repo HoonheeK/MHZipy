@@ -1,10 +1,10 @@
-//! Native drag & drop bridge between MHZipy windows and Windows File Explorer.
+//! Native drag & drop bridge between MHFiles windows and Windows File Explorer.
 //!
-//! * Outgoing (MHZipy -> Explorer): `start_native_file_drag` builds a real Shell
+//! * Outgoing (MHFiles -> Explorer): `start_native_file_drag` builds a real Shell
 //!   data object (CF_HDROP etc.) from file paths and runs `SHDoDragDrop`, so
 //!   Explorer (and any other app) treats the drag exactly like a drag from Explorer
 //!   itself (move/copy decided by Explorer, Ctrl/Shift modifiers work).
-//! * Incoming (Explorer -> MHZipy): the main/child windows run with
+//! * Incoming (Explorer -> MHFiles): the main/child windows run with
 //!   `dragDropEnabled: false` so HTML5 DnD works, but HTML5 `File` objects don't
 //!   expose a file system path. WebView2 provides
 //!   `chrome.webview.postMessageWithAdditionalObjects`, which hands the dropped

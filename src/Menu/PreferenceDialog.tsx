@@ -460,7 +460,7 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
                   </button>
                 </div>
                 <p style={{ fontSize: '0.74rem', color: '#94a3b8', marginTop: '6px', marginBottom: 0 }}>
-                  Logs create/move/copy/delete/rename/zip events as daily files (mhzipy_YYYY-MM-DD.log) and auto-splits (_001, _002...) when exceeding max size.
+                  Logs create/move/copy/delete/rename/zip events as daily files (mhfiles_YYYY-MM-DD.log) and auto-splits (_001, _002...) when exceeding max size.
                 </p>
               </div>
               <div className="preference-item" style={{ marginTop: '8px', padding: '12px', borderRadius: '8px', border: '1px solid rgba(255, 255, 255, 0.08)', backgroundColor: 'rgba(15, 23, 42, 0.45)' }}>
@@ -554,7 +554,7 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
                     {t('preferences.appsTitle', 'Double-Click File Open Action')}
                   </div>
                   <div style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '3px' }}>
-                    {t('preferences.appsDesc', 'Choose whether each file type opens in MHZipy Built-in App or Windows Default App when double-clicked.')}
+                    {t('preferences.appsDesc', 'Choose whether each file type opens in MHFiles Built-in App or Windows Default App when double-clicked.')}
                   </div>
                 </div>
                 <div className="pref-apps-bulk">

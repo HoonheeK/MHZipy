@@ -191,7 +191,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ initialFilePath }) => 
     if (currentFile) {
       const title = `${currentFile.file_name} ${
         dimensions.width > 0 ? `(${dimensions.width}×${dimensions.height})` : ''
-      } - MHZipy Image Viewer`;
+      } - MHFiles Image Viewer`;
       getCurrentWindow().setTitle(title).catch(() => {});
     }
   }, [currentFile, dimensions]);
@@ -396,7 +396,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({ initialFilePath }) => 
         <div className="mhz-iv-title-left" data-tauri-drag-region>
           <div className="mhz-iv-app-badge">
             <ImageIcon size={15} color="#38bdf8" />
-            <span className="mhz-iv-app-name">MHZipy Image Viewer</span>
+            <span className="mhz-iv-app-name">MHFiles Image Viewer</span>
           </div>
           {currentFile && (
             <span className="mhz-iv-filename" title={currentFile.file_name}>

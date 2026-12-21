@@ -552,7 +552,7 @@ export const MarkdownEditorHost: React.FC<MarkdownEditorHostProps> = ({ initialF
             style={{ flexShrink: 0, objectFit: 'contain', pointerEvents: 'none' }}
           />
           <span style={{ fontWeight: 600, fontSize: '13px', color: '#f8fafc', pointerEvents: 'none' }}>
-            MHZipy Markdown Editor
+            MHFiles Markdown Editor
           </span>
           <div style={{ flex: 1 }} />
           <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
@@ -652,7 +652,7 @@ export const MarkdownEditorHost: React.FC<MarkdownEditorHostProps> = ({ initialF
               Drop Markdown or Text files here
             </div>
             <div style={{ fontSize: '13px', color: '#94a3b8', lineHeight: 1.5 }}>
-              Drag &amp; drop one or more .md / .txt / .log files from Explorer or MHZipy
+              Drag &amp; drop one or more .md / .txt / .log files from Explorer or MHFiles
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '10px', marginTop: '8px' }}>

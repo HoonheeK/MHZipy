@@ -43,7 +43,7 @@ export const openVideoInWindow = async (file: VideoFileTarget) => {
     const currentLang = i18n.language || 'en';
     const webview = new WebviewWindow(windowLabel, {
       url: `index.html?view=video-player&filePath=${encodeURIComponent(file.path)}&title=${encodeURIComponent(file.name)}&lang=${encodeURIComponent(currentLang)}`,
-      title: `${file.name} - MHZipy Video Player`,
+      title: `${file.name} - MHFiles Video Player`,
       width: 1060,
       height: 680,
       minWidth: 540,

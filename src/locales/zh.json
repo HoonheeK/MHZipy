@@ -62,7 +62,10 @@
     "useVideoPlayer": "使用内置视频播放器",
     "useVideoPlayerDesc": "默认使用内置视频播放器打开视频文件",
     "checkOnStartup": "启动时检查更新",
-    "disableUpdateCheck": "启动时不检查"
+    "disableUpdateCheck": "启动时不检查",
+    "searchEnable": "启用搜索功能（全局文件搜索）",
+    "mftIndexEnable": "启用 MFT 索引（即时搜索 - 需要管理员权限）",
+    "mftIndexDesc": "取消勾选 MFT 索引即可在无管理员权限下运行（将禁用即时搜索与 NTFS MFT 索引，但标准文件夹搜索仍可使用）。取消勾选搜索功能将完全隐藏搜索视图。"
   },
   "columns": {
     "name": "名称",
@@ -189,7 +192,8 @@
     "searchingFor": "正在搜索",
     "searchResults": "搜索结果：",
     "items": "项",
-    "enterQuery": "输入查询以开始搜索"
+    "enterQuery": "输入查询以开始搜索",
+    "mftDisabledTooltip": "MFT 索引已在偏好设置中禁用。"
   },
   "viewer": {
     "minimize": "最小化",

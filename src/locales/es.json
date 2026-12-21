@@ -62,7 +62,10 @@
     "useVideoPlayer": "Usar reproductor de vídeo integrado",
     "useVideoPlayerDesc": "Abrir vídeos con el reproductor integrado de forma predeterminada",
     "checkOnStartup": "Buscar actualizaciones al iniciar",
-    "disableUpdateCheck": "No comprobar al iniciar"
+    "disableUpdateCheck": "No comprobar al iniciar",
+    "searchEnable": "Habilitar función de búsqueda (Búsqueda global de archivos)",
+    "mftIndexEnable": "Habilitar índice MFT (Búsqueda instantánea - Requiere administrador)",
+    "mftIndexDesc": "Desmarque Índice MFT para ejecutar sin privilegios de administrador (la búsqueda instantánea y la indexación NTFS MFT se deshabilitarán; la búsqueda estándar en carpetas seguirá disponible). Desmarque Búsqueda para ocultar completamente la vista de búsqueda."
   },
   "columns": {
     "name": "Nombre",
@@ -189,7 +192,8 @@
     "enterQuery": "Ingrese una consulta para buscar",
     "placeholderRegex": "Buscar con Regex (p. ej. ^report.*\\.pdf$)",
     "placeholderNormal": "Introduzca el nombre del archivo a buscar...",
-    "sizePlaceholder": "p. ej. > 10MB"
+    "sizePlaceholder": "p. ej. > 10MB",
+    "mftDisabledTooltip": "El índice MFT está deshabilitado en Preferencias."
   },
   "viewer": {
     "minimize": "Minimizar",

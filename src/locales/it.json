@@ -62,7 +62,10 @@
     "useVideoPlayer": "Usa lettore video integrato",
     "useVideoPlayerDesc": "Apri i video con il lettore integrato per impostazione predefinita",
     "checkOnStartup": "Controlla aggiornamenti all'avvio",
-    "disableUpdateCheck": "Non controllare all'avvio"
+    "disableUpdateCheck": "Non controllare all'avvio",
+    "searchEnable": "Abilita funzione di ricerca (Ricerca globale file)",
+    "mftIndexEnable": "Abilita indice MFT (Ricerca istantanea - Richiede privilegi di amministratore)",
+    "mftIndexDesc": "Deseleziona Indice MFT per eseguire senza privilegi di amministratore (la ricerca istantanea e l'indicizzazione NTFS MFT verranno disabilitate; la ricerca standard nelle cartelle rimane disponibile). Deseleziona Ricerca per nascondere completamente la vista di ricerca."
   },
   "columns": {
     "name": "Nome",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "L'indice MFT è disabilitato nelle Preferenze."
   },
   "viewer": {
     "minimize": "Riduci a icona",

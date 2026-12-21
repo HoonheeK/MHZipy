@@ -62,7 +62,10 @@
     "useVideoPlayer": "ใช้เครื่องเล่นวิดีโอในตัว",
     "useVideoPlayerDesc": "เปิดไฟล์วิดีโอด้วยเครื่องเล่นในตัวเป็นค่าเริ่มต้น",
     "checkOnStartup": "ตรวจสอบการอัปเดตเมื่อเริ่มต้น",
-    "disableUpdateCheck": "ไม่ตรวจสอบเมื่อเริ่มต้น"
+    "disableUpdateCheck": "ไม่ตรวจสอบเมื่อเริ่มต้น",
+    "searchEnable": "เปิดใช้งานฟังก์ชันค้นหา (ค้นหาไฟล์ทั้งระบบ)",
+    "mftIndexEnable": "เปิดใช้งานดัชนี MFT (ค้นหาทันที - ต้องใช้สิทธิ์ผู้ดูแลระบบ)",
+    "mftIndexDesc": "ยกเลิกการเลือกดัชนี MFT เพื่อใช้งานโดยไม่ต้องใช้สิทธิ์ผู้ดูแลระบบ (การค้นหาทันทีและการสร้างดัชนี NTFS MFT จะถูกปิดใช้งาน แต่การค้นหาโฟลเดอร์ปกติยังใช้งานได้) ยกเลิกการเลือกค้นหาเพื่อซ่อนหน้าจอค้นหาทั้งหมด"
   },
   "columns": {
     "name": "ชื่อ",
@@ -189,7 +192,8 @@
     "searchingFor": "Searching for",
     "searchResults": "Search results:",
     "items": "items",
-    "enterQuery": "Enter a query to start searching"
+    "enterQuery": "Enter a query to start searching",
+    "mftDisabledTooltip": "ดัชนี MFT ถูกปิดใช้งานในการตั้งค่า"
   },
   "viewer": {
     "minimize": "ย่อ",
