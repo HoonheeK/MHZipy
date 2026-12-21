@@ -9,6 +9,7 @@ const __dirname = path.dirname(__filename);
 
 const packageJsonPath = path.resolve(__dirname, '../package.json');
 const tauriConfJsonPath = path.resolve(__dirname, '../src-tauri/tauri.conf.json');
+const cargoTomlPath = path.resolve(__dirname, '../src-tauri/Cargo.toml');
 const releaseHistoryPath = path.resolve(__dirname, '../release-history.json');
 
 const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
@@ -63,6 +64,19 @@ async function run() {
         tauriConfJson.version = newVersion;
         fs.writeFileSync(tauriConfJsonPath, JSON.stringify(tauriConfJson, null, 2) + '\n');
         console.log(`✅ tauri.conf.json 버전 업데이트: ${newVersion}`);
+    }
+
+    // 2-1. Update src-tauri/Cargo.toml ([package] version)
+    if (fs.existsSync(cargoTomlPath)) {
+        const cargoToml = fs.readFileSync(cargoTomlPath, 'utf8');
+        const updatedCargoToml = cargoToml.replace(
+            /(\[package\][\s\S]*?^version\s*=\s*")([^"]+)(")/m,
+            `$1${newVersion}$3`
+        );
+        if (updatedCargoToml !== cargoToml) {
+            fs.writeFileSync(cargoTomlPath, updatedCargoToml, 'utf8');
+            console.log(`✅ Cargo.toml 버전 업데이트: ${newVersion}`);
+        }
     }
 
     // 3. Update release-history.json

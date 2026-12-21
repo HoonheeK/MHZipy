@@ -184,3 +184,109 @@ pub fn set_activity_log_config(
 
     Ok(resolved_dir.to_string_lossy().into_owned())
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActivityLogFileInfo {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    #[serde(rename = "modifiedMs")]
+    pub modified_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActivityLogListResult {
+    #[serde(rename = "logDir")]
+    pub log_dir: String,
+    pub enabled: bool,
+    pub files: Vec<ActivityLogFileInfo>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ActivityLogReadResult {
+    pub path: String,
+    #[serde(rename = "totalLines")]
+    pub total_lines: usize,
+    pub truncated: bool,
+    pub lines: Vec<String>,
+}
+
+#[tauri::command]
+pub fn list_activity_log_files() -> Result<ActivityLogListResult, String> {
+    let cfg = config_lock()
+        .lock()
+        .map_err(|_| "Failed to lock activity log config".to_string())?
+        .clone();
+
+    let mut files: Vec<ActivityLogFileInfo> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&cfg.log_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.to_lowercase().ends_with(".log") {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified_ms = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+
+            files.push(ActivityLogFileInfo {
+                name,
+                path: path.to_string_lossy().into_owned(),
+                size,
+                modified_ms,
+            });
+        }
+    }
+
+    // Sort newest first by modified time, then by filename descending
+    files.sort_by(|a, b| {
+        b.modified_ms
+            .cmp(&a.modified_ms)
+            .then_with(|| b.name.cmp(&a.name))
+    });
+
+    Ok(ActivityLogListResult {
+        log_dir: cfg.log_dir.to_string_lossy().into_owned(),
+        enabled: cfg.enabled,
+        files,
+    })
+}
+
+#[tauri::command]
+pub async fn read_activity_log_file(
+    path: String,
+    max_lines: Option<usize>,
+) -> Result<ActivityLogReadResult, String> {
+    let limit = max_lines.unwrap_or(2000).clamp(100, 20000);
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if !p.is_file() {
+            return Err("Log file not found.".to_string());
+        }
+        let raw = fs::read_to_string(&p)
+            .map_err(|e| format!("Failed to read log file: {}", e))?;
+        let all_lines: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
+        let total_lines = all_lines.len();
+        let truncated = total_lines > limit;
+        let lines = if truncated {
+            all_lines[total_lines - limit..].to_vec()
+        } else {
+            all_lines
+        };
+        Ok(ActivityLogReadResult {
+            path,
+            total_lines,
+            truncated,
+            lines,
+        })
+    })
+    .await
+    .map_err(|e| format!("Failed to read log file: {}", e))?
+}

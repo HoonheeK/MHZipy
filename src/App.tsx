@@ -8,6 +8,7 @@ import FileExplorer, { FileExplorerRef, SelectionStatus } from './FileExplorer/F
 import { openPreferencesWindow } from './Menu/openPreferencesWindow';
 import AboutDialog from './Menu/AboutDialog';
 import OpenSourceDialog from './Menu/OpenSourceDialog';
+import ActivityLogDialog from './Menu/ActivityLogDialog';
 import LicenseExpiredDialog from './components/LicenseExpiredDialog';
 import LicenseDialog from './components/LicenseDialog';
 import { ensureDir } from './utils/fileOps';
@@ -115,6 +116,7 @@ function App() {
   const [isAboutOpen, setIsAboutOpen] = useState(false);
   const [isOpenSourceOpen, setIsOpenSourceOpen] = useState(false);
   const [isLicenseOpen, setIsLicenseOpen] = useState(false);
+  const [isActivityLogOpen, setIsActivityLogOpen] = useState(false);
   const [isQuickLaunchOpen, setIsQuickLaunchOpen] = useState(false);
   const [pdfProgressOpen, setPdfProgressOpen] = useState(false);
   const [pdfProgressState, setPdfProgressState] = useState({ progress: 0, filename: '' });
@@ -654,6 +656,7 @@ function App() {
         onOpenSource={() => setIsOpenSourceOpen(true)}
         onPreference={() => openPreferencesWindow()}
         onLicense={() => setIsLicenseOpen(true)}
+        onActivityLog={() => setIsActivityLogOpen(true)}
         onBack={handleBack}
         canGoBack={history.length > 0}
         onNext={handleNext}
@@ -751,6 +754,7 @@ function App() {
         onToggleUpdateCheck={(disabled) => saveConfig({ ...config, disableUpdateCheck: disabled })}
       />
       <OpenSourceDialog isOpen={isOpenSourceOpen} onClose={() => setIsOpenSourceOpen(false)} />
+      <ActivityLogDialog isOpen={isActivityLogOpen} onClose={() => setIsActivityLogOpen(false)} />
 
       {/* 6. Global Custom Alert Modal */}
       {globalAlert && (

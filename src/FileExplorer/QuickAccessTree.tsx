@@ -7,6 +7,8 @@ import { cleanDisplayPath, normalizeWinPath } from './FolderTree';
 import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
 import { MarhHubProjectSpace, listMarhHubProjectSpaces } from './MarhHubBridge';
 import { WebFolderItem } from '../WebFolder/WebFolderModals';
+import { openPropertiesWindow } from '../PropertiesDialog/openPropertiesWindow';
+import { getDragPayload, consumeDragPayload, resolveExternalDropPaths, decideExternalDropOp } from '../utils/crossWindowDrag';
 import '../common/MessageDialog.css';
 
 export interface QAGroupFolder {
@@ -47,6 +49,7 @@ interface QuickAccessTreeProps {
   onSetWebFoldersCollapsed?: (collapsed: boolean) => void;
   onOpenWebFolder?: (wf: WebFolderItem) => void;
   onFocusedExternalIdChange?: (id: string | null) => void;
+  onMove?: (sourcePaths: string[], targetDir: string, op: 'move' | 'copy', isExternal?: boolean) => void;
 }
 
 const STORAGE_KEY = 'mhz_qa_tree_v1';
@@ -66,6 +69,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
   onSetWebFoldersCollapsed,
   onOpenWebFolder,
   onFocusedExternalIdChange,
+  onMove,
 }) => {
   const { t } = useTranslation();
 
@@ -143,6 +147,21 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
 
   // Drag & Drop state
   const [dragOverGroupId, setDragOverGroupId] = useState<string | 'ROOT' | null>(null);
+  const [dragOverFileTarget, setDragOverFileTarget] = useState<{ id: string; op: 'move' | 'copy' } | null>(null);
+
+  useEffect(() => {
+    if (!dragOverFileTarget && !dragOverGroupId) return;
+    const clear = () => {
+      setDragOverFileTarget(null);
+      setDragOverGroupId(null);
+    };
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+    };
+  }, [dragOverFileTarget, dragOverGroupId]);
 
   // Inline Rename state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
@@ -931,6 +950,17 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
       return;
     }
 
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'Enter' && focusedNodeId) {
+      e.preventDefault();
+      const nav = unifiedNavNodes.find((v) => v.id === focusedNodeId);
+      if (nav?.kind === 'qa' && nav.qaNode.kind === 'item' && nav.qaNode.path) {
+        openPropertiesWindow([nav.qaNode.path]);
+      } else if (nav?.kind === 'marhhub-item' && nav.project.mhzipyRootFolder) {
+        openPropertiesWindow([nav.project.mhzipyRootFolder]);
+      }
+      return;
+    }
+
     if (e.key === 'Enter' && focusedNodeId) {
       e.preventDefault();
       const nav = unifiedNavNodes.find((v) => v.id === focusedNodeId);
@@ -1107,10 +1137,50 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     e.dataTransfer.setData('application/x-mhz-qa-items', JSON.stringify(dragIds));
   };
 
+  const isInternalQaDrag = (dt: DataTransfer) => {
+    return Array.from(dt.types || []).includes('application/x-mhz-qa-items');
+  };
+
+  const handleDropFilesOnFolder = (e: React.DragEvent, targetFolderPath: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverFileTarget(null);
+    setDragOverGroupId(null);
+
+    if (!onMove || !targetFolderPath) return;
+
+    const data = getDragPayload(e.dataTransfer);
+    if (!data) {
+      const droppedFiles = Array.from(e.dataTransfer.files || []);
+      if (droppedFiles.length === 0) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const shift = e.shiftKey;
+      resolveExternalDropPaths(droppedFiles).then((externalPaths) => {
+        if (externalPaths.length > 0) {
+          onMove(externalPaths, targetFolderPath, decideExternalDropOp(externalPaths, targetFolderPath, ctrl, shift), true);
+        }
+      });
+      return;
+    }
+
+    consumeDragPayload();
+    try {
+      const parsed = JSON.parse(data);
+      const paths = parsed.paths || parsed.files?.map((f: any) => f.path);
+      if (Array.isArray(paths) && paths.length > 0) {
+        const op: 'move' | 'copy' = (e.ctrlKey || e.metaKey) ? 'copy' : 'move';
+        onMove(paths, targetFolderPath, op);
+      }
+    } catch (err) {
+      console.error('Failed to parse drop data in QuickAccessTree', err);
+    }
+  };
+
   const handleDropOnGroup = (e: React.DragEvent, targetGroupId: string | null) => {
     e.preventDefault();
     e.stopPropagation();
     setDragOverGroupId(null);
+    setDragOverFileTarget(null);
 
     const raw = e.dataTransfer.getData('application/x-mhz-qa-items');
     if (!raw) return;
@@ -1350,8 +1420,10 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             });
           }}
           onDragOver={(e) => {
-            e.preventDefault();
-            setDragOverGroupId('ROOT');
+            if (isInternalQaDrag(e.dataTransfer)) {
+              e.preventDefault();
+              setDragOverGroupId('ROOT');
+            }
           }}
           onDragLeave={(e) => {
             if (e.currentTarget === e.target) setDragOverGroupId(null);
@@ -1396,6 +1468,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
               const isCut =
                 !isGroup && qaClipboard?.op === 'cut' && qaClipboard.itemIds.includes(node.id);
               const isDragOver = isGroup && dragOverGroupId === node.id;
+              const fileDropOp = !isGroup && dragOverFileTarget?.id === node.id ? dragOverFileTarget.op : null;
 
               return (
                 <div
@@ -1410,16 +1483,43 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                     if (!isGroup && node.item) handleDragStart(e, node.item);
                   }}
                   onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const destGrp = isGroup ? node.id : node.parentId;
-                    setDragOverGroupId(destGrp ?? 'ROOT');
+                    if (!isGroup && node.path && onMove && !isInternalQaDrag(e.dataTransfer)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const op: 'move' | 'copy' = (e.ctrlKey || e.metaKey) ? 'copy' : 'move';
+                      e.dataTransfer.dropEffect = op;
+                      setDragOverGroupId(null);
+                      setDragOverFileTarget((prev) => (prev?.id === node.id && prev.op === op ? prev : { id: node.id, op }));
+                      return;
+                    }
+                    if (isInternalQaDrag(e.dataTransfer)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const destGrp = isGroup ? node.id : node.parentId;
+                      setDragOverGroupId(destGrp ?? 'ROOT');
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDragOverFileTarget((prev) => (prev?.id === node.id ? null : prev));
+                    }
                   }}
                   onDrop={(e) => {
+                    if (!isGroup && node.path && onMove && !isInternalQaDrag(e.dataTransfer)) {
+                      handleDropFilesOnFolder(e, node.path);
+                      return;
+                    }
                     const destGrp = isGroup ? node.id : node.parentId;
                     handleDropOnGroup(e, destGrp ?? null);
                   }}
                   onClick={(e) => handleNodeClick(e, node)}
+                  onDoubleClick={(e) => {
+                    if (!isGroup && node.path && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openPropertiesWindow([node.path]);
+                    }
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1452,22 +1552,32 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                   style={{
                     paddingLeft: `${node.depth * 14 + 6}px`,
                     opacity: isCut ? 0.45 : 1,
-                    backgroundColor: isDragOver
-                      ? 'rgba(56, 189, 248, 0.25)'
-                      : isFocusedNode
-                        ? 'rgba(2, 132, 199, 0.36)'
-                        : isMultiSelected
-                          ? 'rgba(2, 132, 199, 0.28)'
-                          : isActiveGrp
-                            ? 'rgba(30, 41, 59, 0.7)'
-                            : undefined,
-                    border: isDragOver
-                      ? '1px dashed #38bdf8'
-                      : isFocusedNode
-                        ? '1px solid rgba(56, 189, 248, 0.75)'
-                        : isMultiSelected
-                          ? '1px solid rgba(56, 189, 248, 0.45)'
-                          : '1px solid transparent',
+                    color: fileDropOp ? '#ffffff' : undefined,
+                    backgroundColor: fileDropOp
+                      ? (fileDropOp === 'copy' ? 'rgba(34, 197, 94, 0.28)' : 'rgba(14, 165, 233, 0.34)')
+                      : isDragOver
+                        ? 'rgba(56, 189, 248, 0.25)'
+                        : isFocusedNode
+                          ? 'rgba(2, 132, 199, 0.36)'
+                          : isMultiSelected
+                            ? 'rgba(2, 132, 199, 0.28)'
+                            : isActiveGrp
+                              ? 'rgba(30, 41, 59, 0.7)'
+                              : undefined,
+                    border: fileDropOp
+                      ? (fileDropOp === 'copy' ? '1.5px solid #4ade80' : '1.5px solid #38bdf8')
+                      : isDragOver
+                        ? '1px dashed #38bdf8'
+                        : isFocusedNode
+                          ? '1px solid rgba(56, 189, 248, 0.75)'
+                          : isMultiSelected
+                            ? '1px solid rgba(56, 189, 248, 0.45)'
+                            : '1px solid transparent',
+                    boxShadow: fileDropOp
+                      ? (fileDropOp === 'copy'
+                          ? 'inset 0 0 0 1px rgba(74, 222, 128, 0.35), 0 0 10px rgba(34, 197, 94, 0.28)'
+                          : 'inset 0 0 0 1px rgba(56, 189, 248, 0.4), 0 0 10px rgba(14, 165, 233, 0.32)')
+                      : undefined,
                   }}
                   title={
                     isGroup
@@ -1512,11 +1622,28 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
-                        fontWeight: isGroup ? 700 : 500,
+                        fontWeight: fileDropOp ? 600 : (isGroup ? 700 : 500),
                         color: isGroup ? '#fcd34d' : undefined,
                       }}
                     >
                       {node.name}
+                    </span>
+                  )}
+                  {fileDropOp && (
+                    <span
+                      style={{
+                        marginLeft: '4px',
+                        padding: '0 5px',
+                        borderRadius: '4px',
+                        fontSize: '0.64rem',
+                        fontWeight: 700,
+                        flexShrink: 0,
+                        backgroundColor: fileDropOp === 'copy' ? 'rgba(34, 197, 94, 0.25)' : 'rgba(56, 189, 248, 0.25)',
+                        border: fileDropOp === 'copy' ? '1px solid #4ade80' : '1px solid #38bdf8',
+                        color: fileDropOp === 'copy' ? '#bbf7d0' : '#e0f2fe',
+                      }}
+                    >
+                      {fileDropOp === 'copy' ? '+ Copy' : '→ Move'}
                     </span>
                   )}
                 </div>
@@ -1639,6 +1766,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                   selectedPath &&
                   normalizeWinPath(selectedPath) === normalizeWinPath(proj.mhzipyRootFolder);
                 const isFocusedMh = focusedNodeId === mhNodeId;
+                const mhDropOp = dragOverFileTarget?.id === mhNodeId ? dragOverFileTarget.op : null;
                 return (
                   <div
                     key={proj.id}
@@ -1651,6 +1779,32 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                       setFocusedNodeId(mhNodeId);
                       onSelectPath(proj.mhzipyRootFolder);
                     }}
+                    onDoubleClick={(e) => {
+                      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openPropertiesWindow([proj.mhzipyRootFolder]);
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      if (onMove && !isInternalQaDrag(e.dataTransfer)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const op: 'move' | 'copy' = (e.ctrlKey || e.metaKey) ? 'copy' : 'move';
+                        e.dataTransfer.dropEffect = op;
+                        setDragOverFileTarget((prev) => (prev?.id === mhNodeId && prev.op === op ? prev : { id: mhNodeId, op }));
+                      }
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setDragOverFileTarget((prev) => (prev?.id === mhNodeId ? null : prev));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (onMove && !isInternalQaDrag(e.dataTransfer)) {
+                        handleDropFilesOnFolder(e, proj.mhzipyRootFolder);
+                      }
+                    }}
                     title={`${proj.name} (${proj.code})\n${proj.mhzipyRootFolder}`}
                     style={{
                       display: 'flex',
@@ -1660,17 +1814,21 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                       borderRadius: '5px',
                       cursor: 'pointer',
                       fontSize: '0.78rem',
-                      color: isSelected || isFocusedMh ? '#ffffff' : '#cbd5e1',
-                      backgroundColor: isFocusedMh
-                        ? 'rgba(2, 132, 199, 0.38)'
-                        : isSelected
-                          ? 'rgba(2, 132, 199, 0.28)'
-                          : 'transparent',
-                      border: isFocusedMh
-                        ? '1px solid rgba(56, 189, 248, 0.8)'
-                        : isSelected
-                          ? '1px solid rgba(56, 189, 248, 0.45)'
-                          : '1px solid transparent',
+                      color: mhDropOp || isSelected || isFocusedMh ? '#ffffff' : '#cbd5e1',
+                      backgroundColor: mhDropOp
+                        ? (mhDropOp === 'copy' ? 'rgba(34, 197, 94, 0.28)' : 'rgba(14, 165, 233, 0.34)')
+                        : isFocusedMh
+                          ? 'rgba(2, 132, 199, 0.38)'
+                          : isSelected
+                            ? 'rgba(2, 132, 199, 0.28)'
+                            : 'transparent',
+                      border: mhDropOp
+                        ? (mhDropOp === 'copy' ? '1.5px solid #4ade80' : '1.5px solid #38bdf8')
+                        : isFocusedMh
+                          ? '1px solid rgba(56, 189, 248, 0.8)'
+                          : isSelected
+                            ? '1px solid rgba(56, 189, 248, 0.45)'
+                            : '1px solid transparent',
                     }}
                   >
                     <span style={{ flexShrink: 0, fontSize: '0.76rem' }}>🗂️</span>

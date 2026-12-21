@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { X, Copy, Check, FolderOpen, Lock, EyeOff, ListTree } from 'lucide-react';
+import { X, Copy, Check, FolderOpen, Lock, EyeOff, ListTree, Fingerprint } from 'lucide-react';
 import FileIcon from '../FileExplorer/FileIcon';
 
 interface BasicPropertiesInfo {
@@ -32,6 +32,12 @@ interface FolderTreeResult {
   folderCount: number;
   fileCount: number;
   truncated: boolean;
+}
+
+interface FileHashResult {
+  sha256: string;
+  size: number;
+  elapsedMs: number;
 }
 
 interface PropertiesWindowProps {
@@ -73,6 +79,13 @@ export const PropertiesWindow: React.FC<PropertiesWindowProps> = ({ initialPaths
   const [treeResult, setTreeResult] = useState<FolderTreeResult | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [copiedTree, setCopiedTree] = useState<boolean>(false);
+  const [hashModalOpen, setHashModalOpen] = useState<boolean>(false);
+  const [hashLoading, setHashLoading] = useState<boolean>(false);
+  const [hashResult, setHashResult] = useState<FileHashResult | null>(null);
+  const [hashError, setHashError] = useState<string | null>(null);
+  const [copiedHash, setCopiedHash] = useState<boolean>(false);
+  const [hashUppercase, setHashUppercase] = useState<boolean>(false);
+  const [compareHash, setCompareHash] = useState<string>('');
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
   const handleClose = useCallback(() => {
@@ -152,6 +165,39 @@ export const PropertiesWindow: React.FC<PropertiesWindowProps> = ({ initialPaths
     } catch {}
   };
 
+  const loadFileHash = useCallback(async (targetPath: string) => {
+    setHashLoading(true);
+    setHashError(null);
+    setHashResult(null);
+    try {
+      const res = await invoke<FileHashResult>('calculate_file_sha256', { path: targetPath });
+      setHashResult(res);
+    } catch (err) {
+      setHashError(String(err));
+      setHashResult(null);
+    } finally {
+      setHashLoading(false);
+    }
+  }, []);
+
+  const handleOpenHashDialog = useCallback(() => {
+    if (!info || info.isMulti || info.isDir) return;
+    setCompareHash('');
+    setCopiedHash(false);
+    setHashModalOpen(true);
+    loadFileHash(info.fullPath);
+  }, [info, loadFileHash]);
+
+  const handleCopyHash = async () => {
+    if (!hashResult?.sha256) return;
+    const text = hashUppercase ? hashResult.sha256.toUpperCase() : hashResult.sha256;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedHash(true);
+      setTimeout(() => setCopiedHash(false), 1600);
+    } catch {}
+  };
+
   // Focus Close button & bind Enter / Escape to close window
   useEffect(() => {
     closeBtnRef.current?.focus();
@@ -159,12 +205,14 @@ export const PropertiesWindow: React.FC<PropertiesWindowProps> = ({ initialPaths
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (treeModalOpen) {
+        if (hashModalOpen) {
+          setHashModalOpen(false);
+        } else if (treeModalOpen) {
           setTreeModalOpen(false);
         } else {
           handleClose();
         }
-      } else if (e.key === 'Enter' && !treeModalOpen) {
+      } else if (e.key === 'Enter' && !treeModalOpen && !hashModalOpen) {
         e.preventDefault();
         e.stopPropagation();
         handleClose();
@@ -172,7 +220,7 @@ export const PropertiesWindow: React.FC<PropertiesWindowProps> = ({ initialPaths
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handleClose, treeModalOpen]);
+  }, [handleClose, treeModalOpen, hashModalOpen]);
 
   const handleCopyPath = async () => {
     const text = info?.isMulti ? info.location : (info?.fullPath || '');
@@ -504,6 +552,28 @@ export const PropertiesWindow: React.FC<PropertiesWindowProps> = ({ initialPaths
               <span>Folder Tree</span>
             </button>
           )}
+          {info && !info.isMulti && !info.isDir && (
+            <button
+              type="button"
+              onClick={handleOpenHashDialog}
+              title="Calculate and verify file SHA-256 unique hash"
+              style={{
+                padding: '6px 10px',
+                fontSize: '12px',
+                backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                color: '#7dd3fc',
+                border: '1px solid rgba(56, 189, 248, 0.3)',
+                borderRadius: '5px',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+              }}
+            >
+              <Fingerprint size={13} />
+              <span>SHA-256</span>
+            </button>
+          )}
         </div>
         <button
           ref={closeBtnRef}
@@ -692,6 +762,263 @@ export const PropertiesWindow: React.FC<PropertiesWindowProps> = ({ initialPaths
             <button
               type="button"
               onClick={() => setTreeModalOpen(false)}
+              style={{
+                padding: '6px 16px',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                color: '#e2e8f0',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+                borderRadius: '6px',
+                cursor: 'pointer',
+              }}
+            >
+              Back (Esc)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SHA-256 Hash Overlay Dialog */}
+      {hashModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: '#0b1120',
+            zIndex: 60,
+            display: 'flex',
+            flexDirection: 'column',
+            border: '1px solid rgba(148, 163, 184, 0.2)',
+            boxSizing: 'border-box',
+          }}
+        >
+          <div
+            data-tauri-drag-region
+            onMouseDown={(e) => {
+              if (e.button === 0 && (e.target as HTMLElement).closest('button, label, input') === null) {
+                getCurrentWindow().startDragging().catch(() => {});
+              }
+            }}
+            style={{
+              height: '38px',
+              backgroundColor: '#111827',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '0 8px 0 14px',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+              <Fingerprint size={14} color="#38bdf8" />
+              <span
+                style={{
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  color: '#e2e8f0',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {info?.name ? `${info.name} — SHA-256` : 'SHA-256'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHashModalOpen(false)}
+              title="Back to Properties (Esc)"
+              style={{
+                width: '28px',
+                height: '26px',
+                border: 'none',
+                background: 'transparent',
+                color: '#94a3b8',
+                cursor: 'pointer',
+                borderRadius: '5px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div
+            style={{
+              flex: 1,
+              overflowY: 'auto',
+              padding: '16px 18px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ fontSize: '12px', color: '#94a3b8', wordBreak: 'break-all', userSelect: 'text' }}>
+              <span style={{ color: '#cbd5e1', fontWeight: 600 }}>{info?.name}</span>
+              {hashResult && (
+                <span style={{ marginLeft: '8px', color: '#64748b' }}>
+                  ({formatReadableSize(hashResult.size)} · {hashResult.elapsedMs} ms)
+                </span>
+              )}
+            </div>
+
+            {hashLoading ? (
+              <div
+                style={{
+                  padding: '28px 12px',
+                  textAlign: 'center',
+                  color: '#38bdf8',
+                  fontSize: '13px',
+                  backgroundColor: '#020617',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                }}
+              >
+                Calculating SHA-256 hash...
+              </div>
+            ) : hashError ? (
+              <div
+                style={{
+                  padding: '16px 12px',
+                  color: '#f87171',
+                  fontSize: '12.5px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                }}
+              >
+                {hashError}
+              </div>
+            ) : hashResult ? (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#94a3b8', letterSpacing: '0.04em' }}>
+                      SHA-256 DIGEST
+                    </span>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        fontSize: '11.5px',
+                        color: '#94a3b8',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={hashUppercase}
+                        onChange={(e) => setHashUppercase(e.target.checked)}
+                      />
+                      <span>Uppercase</span>
+                    </label>
+                  </div>
+                  <div
+                    style={{
+                      padding: '12px',
+                      backgroundColor: '#020617',
+                      border: '1px solid rgba(148, 163, 184, 0.25)',
+                      borderRadius: '8px',
+                      fontFamily: 'Consolas, "Cascadia Mono", "Courier New", monospace',
+                      fontSize: '12.5px',
+                      lineHeight: 1.55,
+                      color: '#e2e8f0',
+                      wordBreak: 'break-all',
+                      userSelect: 'all',
+                    }}
+                  >
+                    {hashUppercase ? hashResult.sha256.toUpperCase() : hashResult.sha256}
+                  </div>
+                </div>
+
+                {/* Optional Hash Verification / Comparison */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#94a3b8', letterSpacing: '0.04em' }}>
+                    VERIFY / COMPARE SHA-256
+                  </span>
+                  <input
+                    type="text"
+                    value={compareHash}
+                    onChange={(e) => setCompareHash(e.target.value)}
+                    placeholder="Paste expected SHA-256 hash to verify..."
+                    spellCheck={false}
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '8px 10px',
+                      backgroundColor: '#0f172a',
+                      border: '1px solid rgba(148, 163, 184, 0.25)',
+                      borderRadius: '6px',
+                      color: '#f1f5f9',
+                      fontFamily: 'Consolas, "Cascadia Mono", "Courier New", monospace',
+                      fontSize: '12px',
+                      outline: 'none',
+                    }}
+                  />
+                  {compareHash.trim().length > 0 && (() => {
+                    const normalized = compareHash.trim().replace(/\s+/g, '').toLowerCase();
+                    const matched = normalized === hashResult.sha256.toLowerCase();
+                    return (
+                      <div
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          backgroundColor: matched ? 'rgba(34, 197, 94, 0.14)' : 'rgba(239, 68, 68, 0.14)',
+                          border: matched ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(239, 68, 68, 0.4)',
+                          color: matched ? '#4ade80' : '#f87171',
+                        }}
+                      >
+                        {matched ? '✓ Match — Identical SHA-256' : '✗ Mismatch — Different SHA-256'}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          <div
+            style={{
+              padding: '10px 16px',
+              borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+              backgroundColor: '#0f172a',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <button
+              type="button"
+              onClick={handleCopyHash}
+              disabled={!hashResult?.sha256 || hashLoading}
+              style={{
+                padding: '6px 12px',
+                fontSize: '12px',
+                backgroundColor: copiedHash ? 'rgba(34, 197, 94, 0.16)' : 'rgba(56, 189, 248, 0.14)',
+                color: copiedHash ? '#4ade80' : '#7dd3fc',
+                border: copiedHash ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(56, 189, 248, 0.35)',
+                borderRadius: '5px',
+                cursor: !hashResult?.sha256 || hashLoading ? 'not-allowed' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                opacity: !hashResult?.sha256 || hashLoading ? 0.5 : 1,
+              }}
+            >
+              {copiedHash ? <Check size={13} /> : <Copy size={13} />}
+              <span>{copiedHash ? 'Copied!' : 'Copy SHA-256'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHashModalOpen(false)}
               style={{
                 padding: '6px 16px',
                 fontSize: '12.5px',

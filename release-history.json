@@ -1,5 +1,35 @@
 [
   {
+    "version": "1.1.6",
+    "date": "2026-12-21",
+    "notes": {
+      "ko": [
+        "파일 SHA-256 확인 기능 추가"
+      ],
+      "en": [
+        "Added file SHA-256 verification function"
+      ],
+      "ja": [
+        "ファイルSHA-256検証機能の追加"
+      ]
+    }
+  },
+  {
+    "version": "1.1.5",
+    "date": "2026-12-21",
+    "notes": {
+      "ko": [
+        "Log 기록 기능 추가"
+      ],
+      "en": [
+        "Add log recording function"
+      ],
+      "ja": [
+        "ログ記録機能の追加"
+      ]
+    }
+  },
+  {
     "version": "1.1.4",
     "date": "2026-12-21",
     "notes": {

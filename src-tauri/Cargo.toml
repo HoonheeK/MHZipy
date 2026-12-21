@@ -1,6 +1,6 @@
 [package]
 name = "mhfiles"
-version = "0.9.4"
+version = "1.1.6"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"

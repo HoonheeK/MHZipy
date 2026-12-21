@@ -17,6 +17,7 @@ import { openVideoInWindow } from '../VideoPlayer/openVideoInWindow';
 import { openZipInWindow } from '../ZipViewer/openZipInWindow';
 import { openExcelInWindow, isExcelPreviewableFile } from '../ExcelViewer/openExcelInWindow';
 import { openPropertiesWindow } from '../PropertiesDialog/openPropertiesWindow';
+import { pushUndoAction } from '../utils/undoHistory';
 import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
 import { openPowerShellManagerWindow } from '../PowerShellManager/openPowerShellManagerWindow';
 import MessageDialog from '../common/MessageDialog';
@@ -1152,6 +1153,18 @@ const FileList = memo(function FileList({
   const handleFileClick = (e: React.MouseEvent, file: FileData, index: number) => {
     e.stopPropagation();
     setContextMenu(null);
+
+    // Alt + Left Click: keep multi-selection intact if clicking an already-selected item
+    // so Alt + Double Click opens Properties for all selected items without clearing selection
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (!selectedFiles.has(file.path)) {
+        onSelectFiles(new Set([file.path]));
+        setLastSelectedIndex(index);
+        setAnchorIndex(index);
+      }
+      return;
+    }
+
     const isMulti = e.ctrlKey || e.metaKey;
     const newSelected = new Set(isMulti ? selectedFiles : []);
 
@@ -1291,6 +1304,7 @@ const FileList = memo(function FileList({
         }
         suppressWatcherUntilRef.current = Date.now() + 600;
         await rename(oldPath, newPath);
+        pushUndoAction({ type: 'rename', from: oldPath, to: newPath });
         const renamedItem = files.find(f => f.path === oldPath);
         logActivity(
           renamedItem?.isDirectory ? 'RENAME_FOLDER' : 'RENAME_FILE',
@@ -1337,6 +1351,7 @@ const FileList = memo(function FileList({
       const newPath = await join(path, newName);
       suppressWatcherUntilRef.current = Date.now() + 600;
       await mkdir(newPath);
+      pushUndoAction({ type: 'create_folder', path: newPath });
       logActivity('CREATE_FOLDER', `path="${newPath}"`);
       const newFolderData: FileData = {
         name: newName,
@@ -1387,6 +1402,7 @@ const FileList = memo(function FileList({
       const newPath = await join(path, newName);
       suppressWatcherUntilRef.current = Date.now() + 600;
       await writeTextFile(newPath, '');
+      pushUndoAction({ type: 'create_file', path: newPath });
       logActivity('CREATE_FILE', `kind=${extension} | path="${newPath}"`);
       const newFileData: FileData = {
         name: newName,
@@ -2007,6 +2023,18 @@ const FileList = memo(function FileList({
 
   const handleFileDoubleClick = async (e: React.MouseEvent, file: FileData) => {
     e.stopPropagation();
+
+    // Alt + Left Double Click: Open Properties (and block normal double-click open)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      if (selectedFiles.has(file.path) && selectedFiles.size > 0) {
+        openPropertiesWindow(Array.from(selectedFiles));
+      } else {
+        openPropertiesWindow([file.path]);
+      }
+      return;
+    }
+
     const selectedData = sortedFiles.filter(f => selectedFiles.has(f.path));
     if (selectedFiles.has(file.path) && selectedData.length > 1) {
       await openItems(selectedData);

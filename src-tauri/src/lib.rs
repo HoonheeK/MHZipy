@@ -967,6 +967,114 @@ async fn delete_to_trash(paths: Vec<String>) -> Result<(), String> {
     res
 }
 
+// 휴지통에서 원래 경로로 복원 (Undo Delete용)
+#[tauri::command]
+async fn restore_from_trash(paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalize = |p: &Path| -> String {
+            let s = p.to_string_lossy().replace('/', "\\");
+            let trimmed = s.trim_end_matches('\\');
+            trimmed.to_lowercase()
+        };
+
+        let all_trashed = trash::os_limited::list()
+            .map_err(|e| format!("Failed to list Recycle Bin items: {}", e))?;
+
+        let mut to_restore: Vec<trash::TrashItem> = Vec::new();
+        let mut restored_paths: Vec<String> = Vec::new();
+        let mut used_ids: std::collections::HashSet<std::ffi::OsString> = std::collections::HashSet::new();
+
+        for target in &paths {
+            let target_norm = normalize(Path::new(target));
+            let mut best: Option<&trash::TrashItem> = None;
+            for item in &all_trashed {
+                if used_ids.contains(&item.id) {
+                    continue;
+                }
+                let orig = item.original_path();
+                if normalize(&orig) == target_norm {
+                    match best {
+                        Some(prev) if prev.time_deleted >= item.time_deleted => {}
+                        _ => best = Some(item),
+                    }
+                }
+            }
+            if let Some(found) = best {
+                used_ids.insert(found.id.clone());
+                restored_paths.push(found.original_path().to_string_lossy().into_owned());
+                to_restore.push(found.clone());
+            }
+        }
+
+        if to_restore.is_empty() {
+            return Err("Matching item(s) could not be found in the Recycle Bin.".to_string());
+        }
+
+        trash::os_limited::restore_all(to_restore)
+            .map_err(|e| format!("Failed to restore from Recycle Bin: {}", e))?;
+
+        Ok(restored_paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// 정확한 (src, dst) 쌍으로 이동/이름변경 (Undo/Redo용)
+#[tauri::command]
+async fn move_exact_pairs(pairs: Vec<(String, String)>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+            fs::create_dir_all(dst).map_err(|e| format!("Failed to create dir {:?}: {}", dst, e))?;
+            for entry in fs::read_dir(src).map_err(|e| format!("Failed to read dir {:?}: {}", src, e))? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let ty = entry.file_type().map_err(|e| e.to_string())?;
+                let target = dst.join(entry.file_name());
+                if ty.is_dir() {
+                    copy_dir_recursive(&entry.path(), &target)?;
+                } else {
+                    fs::copy(entry.path(), &target)
+                        .map_err(|e| format!("Failed to copy {:?}: {}", entry.path(), e))?;
+                }
+            }
+            Ok(())
+        }
+
+        for (src_str, dst_str) in pairs {
+            let src = PathBuf::from(&src_str);
+            let dst = PathBuf::from(&dst_str);
+            if !src.exists() {
+                return Err(format!("Source path no longer exists: {}", src_str));
+            }
+            let same_ci = src_str.replace('/', "\\").to_lowercase()
+                == dst_str.replace('/', "\\").to_lowercase();
+            if !same_ci && dst.exists() {
+                return Err(format!("Destination already exists: {}", dst_str));
+            }
+            if let Some(parent) = dst.parent() {
+                if !parent.exists() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create parent dir: {}", e))?;
+                }
+            }
+            if fs::rename(&src, &dst).is_err() {
+                if src.is_dir() {
+                    copy_dir_recursive(&src, &dst)?;
+                    fs::remove_dir_all(&src)
+                        .map_err(|e| format!("Failed to remove source dir after copy: {}", e))?;
+                } else {
+                    fs::copy(&src, &dst)
+                        .map_err(|e| format!("Failed to copy file across volumes: {}", e))?;
+                    fs::remove_file(&src)
+                        .map_err(|e| format!("Failed to remove source file after copy: {}", e))?;
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn get_available_drives() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -3958,6 +4066,59 @@ struct FolderTreeResult {
     #[serde(rename = "fileCount")]
     file_count: usize,
     truncated: bool,
+}
+
+#[derive(serde::Serialize)]
+struct FileHashResult {
+    sha256: String,
+    size: u64,
+    #[serde(rename = "elapsedMs")]
+    elapsed_ms: u64,
+}
+
+#[tauri::command]
+async fn calculate_file_sha256(path: String) -> Result<FileHashResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+
+        let started = std::time::Instant::now();
+        let p = PathBuf::from(&path);
+        if !p.is_file() {
+            return Err("Selected path is not a file.".to_string());
+        }
+
+        let file = fs::File::open(&p)
+            .map_err(|e| format!("Failed to open file: {}", e))?;
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 256 * 1024];
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Failed to read file: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+
+        let digest = hasher.finalize();
+        let sha256 = digest
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<String>();
+
+        Ok(FileHashResult {
+            sha256,
+            size,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+    })
+    .await
+    .map_err(|e| format!("Hash calculation task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -7668,6 +7829,8 @@ pub fn run() {
             search_mft,
             set_mft_index_config,
             delete_to_trash,
+            restore_from_trash,
+            move_exact_pairs,
             get_available_drives,
             read_directory,
             read_subdirectories,
@@ -7717,6 +7880,7 @@ pub fn run() {
             open_zip_viewer_window,
             get_basic_properties,
             calculate_paths_size,
+            calculate_file_sha256,
             get_folder_tree_text,
             open_properties_window,
             open_preferences_window,
@@ -7743,7 +7907,9 @@ pub fn run() {
             open_empty_excel_viewer_window,
             activity_log::write_activity_log,
             activity_log::set_activity_log_config,
-            activity_log::get_default_activity_log_dir
+            activity_log::get_default_activity_log_dir,
+            activity_log::list_activity_log_files,
+            activity_log::read_activity_log_file
         ])
         // .invoke_handler(tauri::generate_handler![greet])
         .run(tauri::generate_context!())

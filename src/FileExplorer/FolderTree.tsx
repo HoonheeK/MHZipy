@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { checkPathPermission } from '../command/fileOperations';
 import { getDragPayload, consumeDragPayload, resolveExternalDropPaths, decideExternalDropOp } from '../utils/crossWindowDrag';
 import { highlightFirstContextMenuItem } from './useContextMenuKeyboard';
+import { openPropertiesWindow } from '../PropertiesDialog/openPropertiesWindow';
 
 const folderNameCollator = new Intl.Collator(undefined, { numeric: true });
 
@@ -340,7 +341,19 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
     return null;
   }
   const [subFolders, setSubFolders] = useState<{ name: string; path: string }[]>([]);
+  const [dragOverMode, setDragOverMode] = useState<'move' | 'copy' | null>(null);
   const nodeRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!dragOverMode) return;
+    const clear = () => setDragOverMode(null);
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+    };
+  }, [dragOverMode]);
 
   const normalizedSelf = normalizeWinPath(path);
   const isExpanded = expandedPathsNormalized
@@ -541,6 +554,20 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
       return;
     }
 
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (path && path !== 'My PC') {
+        const targets = liveSelectedPaths.has(path) && liveSelectedPaths.size > 0
+          ? Array.from(liveSelectedPaths).filter((p) => p && p !== 'My PC')
+          : [path];
+        if (targets.length > 0) {
+          openPropertiesWindow(targets);
+        }
+      }
+      return;
+    }
+
     if (e.altKey) return; // Allow Alt+Arrow navigation shortcuts (Alt+Left/Right/Up) to bubble up
 
     if (e.key === 'Tab') {
@@ -603,6 +630,7 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
 
   const handleToggle = (e: React.MouseEvent) => {
     const liveActivePath = treeStateRef?.current ? treeStateRef.current.activePath : activePath;
+
     if (e.shiftKey && liveActivePath) {
       const range = getRangePaths(liveActivePath, path);
       onSelect(range, false);
@@ -614,9 +642,26 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
     }
   };
 
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      const liveSelectedPaths = treeStateRef?.current ? treeStateRef.current.selectedPaths : selectedPaths;
+      if (path && path !== 'My PC') {
+        const targets = liveSelectedPaths.has(path) && liveSelectedPaths.size > 0
+          ? Array.from(liveSelectedPaths).filter((p) => p && p !== 'My PC')
+          : [path];
+        if (targets.length > 0) {
+          openPropertiesWindow(targets);
+        }
+      }
+    }
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    setDragOverMode(null);
     const data = getDragPayload(e.dataTransfer);
     if (!data) {
       // Windows 탐색기 등 외부에서 드롭된 파일
@@ -671,16 +716,25 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
     <div className="folder-tree-branch" style={{ width: '100%' }}>
       <div
         ref={nodeRef}
-        className={`folder-tree-node ${isSelected ? 'selected' : ''} ${isSticky ? 'sticky' : ''}`}
+        className={`folder-tree-node ${isSelected ? 'selected' : ''} ${isSticky ? 'sticky' : ''} ${dragOverMode ? 'drag-over-target' : ''}`}
         data-path={path}
         tabIndex={0}
         onKeyDown={handleKeyDown}
         onFocus={() => onSelect(path, false)}
         onClick={handleToggle}
+        onDoubleClick={handleDoubleClick}
         onDragOver={(e) => {
+          if (!path || path === 'My PC') return;
           e.preventDefault();
           e.stopPropagation();
-          e.dataTransfer.dropEffect = (e.ctrlKey || e.metaKey) ? 'copy' : 'move';
+          const mode: 'move' | 'copy' = (e.ctrlKey || e.metaKey) ? 'copy' : 'move';
+          e.dataTransfer.dropEffect = mode;
+          setDragOverMode((prev) => (prev === mode ? prev : mode));
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOverMode(null);
+          }
         }}
         onDrop={handleDrop}
         onContextMenu={handleContextMenu}
@@ -692,7 +746,7 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
           alignItems: 'center',
           whiteSpace: 'nowrap',
           outline: 'none',
-          color: !isEditable ? '#64748b' : 'inherit',
+          color: dragOverMode ? '#ffffff' : (!isEditable ? '#64748b' : 'inherit'),
           opacity: isCut ? 0.5 : 1,
           width: '100%',
           height: '28px',
@@ -706,6 +760,14 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
             boxShadow: '0 2px 6px rgba(0, 0, 0, 0.5)',
             borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
             borderRadius: '0px',
+          } : {}),
+          ...(dragOverMode ? {
+            backgroundColor: dragOverMode === 'copy' ? 'rgba(34, 197, 94, 0.28)' : 'rgba(14, 165, 233, 0.32)',
+            border: dragOverMode === 'copy' ? '1.5px solid #4ade80' : '1.5px solid #38bdf8',
+            boxShadow: dragOverMode === 'copy'
+              ? 'inset 0 0 0 1px rgba(74, 222, 128, 0.35), 0 0 10px rgba(34, 197, 94, 0.28)'
+              : 'inset 0 0 0 1px rgba(56, 189, 248, 0.4), 0 0 10px rgba(14, 165, 233, 0.32)',
+            borderRadius: '5px',
           } : {})
         }}
       >
@@ -727,7 +789,25 @@ const FolderTree = memo(function FolderTree({ path, name, onSelect, activePath, 
         ) : (
           <>
             <span style={{ marginRight: '4px', flexShrink: 0 }}>{isExpanded ? '📂' : '📁'}</span>
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>{name}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, fontWeight: dragOverMode ? 600 : undefined }}>{name}</span>
+            {dragOverMode && (
+              <span
+                style={{
+                  marginLeft: '6px',
+                  padding: '0 5px',
+                  borderRadius: '4px',
+                  fontSize: '0.66rem',
+                  fontWeight: 700,
+                  letterSpacing: '0.02em',
+                  flexShrink: 0,
+                  backgroundColor: dragOverMode === 'copy' ? 'rgba(34, 197, 94, 0.25)' : 'rgba(56, 189, 248, 0.25)',
+                  border: dragOverMode === 'copy' ? '1px solid #4ade80' : '1px solid #38bdf8',
+                  color: dragOverMode === 'copy' ? '#bbf7d0' : '#e0f2fe',
+                }}
+              >
+                {dragOverMode === 'copy' ? '+ Copy' : '→ Move'}
+              </span>
+            )}
             {(() => {
               const normKey = path.replace(/[\\/]+$/, '').toLowerCase();
               const wfBadge = webFolderBadges?.[normKey];

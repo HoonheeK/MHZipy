@@ -12,6 +12,7 @@ import FileList from "./FileList";
 import SearchView from "../SearchView/SearchView";
 import { deleteFiles, pasteFiles, checkPathPermission } from '../command/fileOperations';
 import { logActivity } from '../utils/activityLog';
+import { pushUndoAction, performUndo, performRedo } from '../utils/undoHistory';
 import MessageDialog from "../common/MessageDialog";
 import ConfirmDialog from "../common/ConfirmDialog";
 import { WebFolderItem, WebFolderEditModal } from "../WebFolder/WebFolderModals";
@@ -862,6 +863,19 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     try {
       const createdPaths = await pasteFiles(systemPaths, targetDir, op);
       if (createdPaths && createdPaths.length > 0) {
+        if (op === 'move' && createdPaths.length === systemPaths.length) {
+          pushUndoAction({
+            type: 'move',
+            pairs: systemPaths.map((from, i) => ({ from, to: createdPaths[i] })),
+          });
+        } else if (op === 'copy') {
+          pushUndoAction({
+            type: 'copy',
+            sourcePaths: [...systemPaths],
+            targetDir,
+            createdPaths: [...createdPaths],
+          });
+        }
         const affectedParents = [targetDir];
         if (op === 'move') {
           for (const src of systemPaths) affectedParents.push(getParentNormPath(src));
@@ -898,6 +912,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     if (confirmed) {
       const success = await deleteFiles(paths);
       if (success) {
+        pushUndoAction({ type: 'delete', paths: [...paths] });
         const affectedParents = paths.map((p) => getParentNormPath(p));
         triggerRefresh({ treePaths: affectedParents });
       }
@@ -926,6 +941,19 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
     try {
       const createdPaths = await pasteFiles(sourcePaths, targetDir, op);
       if (createdPaths && createdPaths.length > 0) {
+        if (op === 'move' && createdPaths.length === sourcePaths.length) {
+          pushUndoAction({
+            type: 'move',
+            pairs: sourcePaths.map((from, i) => ({ from, to: createdPaths[i] })),
+          });
+        } else if (op === 'copy') {
+          pushUndoAction({
+            type: 'copy',
+            sourcePaths: [...sourcePaths],
+            targetDir,
+            createdPaths: [...createdPaths],
+          });
+        }
         const affectedParents = [targetDir];
         if (op === 'move') {
           for (const src of sourcePaths) affectedParents.push(getParentNormPath(src));
@@ -977,6 +1005,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       if (oldPath.toLowerCase() !== newPath.toLowerCase()) {
         await rename(oldPath, newPath);
+        pushUndoAction({ type: 'rename', from: oldPath, to: newPath });
         logActivity('RENAME_FOLDER', `from="${oldPath}" -> to="${newPath}"`);
         triggerRefresh({ treePaths: [getParentNormPath(oldPath)] });
       }
@@ -1102,6 +1131,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       const newPath = await join(parentPath, newName);
       await mkdir(newPath);
+      pushUndoAction({ type: 'create_folder', path: newPath });
       logActivity('CREATE_FOLDER', `path="${newPath}"`);
       triggerRefresh({ treePaths: [parentPath] });
     } catch (error) {
@@ -1181,7 +1211,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
       const activeEl = document.activeElement as HTMLElement | null;
       // Do not hijack Tab inside modals, dialogs, or other inputs (e.g. Toolbar address bar / rename inputs)
-      if (activeEl?.closest('.modal-overlay, [role="dialog"], .mhz-dialog, .context-menu, .mhz-toolbar')) {
+      if (activeEl?.closest('.modal-overlay, .message-dialog-overlay, [role="dialog"], .mhz-dialog, .context-menu, .mhz-toolbar')) {
         return;
       }
       const isQaSearch = activeEl?.getAttribute('data-mhz-tab-stop') === 'qa-search';
@@ -1427,6 +1457,67 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
 
   const canPasteVisible = (!!clipboard && clipboard.paths.length > 0) || hasSystemClipboardFiles;
 
+  const [undoToast, setUndoToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const undoToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showUndoToast = useCallback((text: string, isError = false) => {
+    setUndoToast({ text, isError });
+    if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current);
+    undoToastTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    const onUndoRedoKeyDown = async (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const isUndo = key === 'z' && !e.shiftKey;
+      const isRedo = key === 'y' || (key === 'z' && e.shiftKey);
+      if (!isUndo && !isRedo) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      try {
+        const result = isUndo ? await performUndo() : await performRedo();
+        if (!result) {
+          showUndoToast(isUndo ? 'Nothing to Undo' : 'Nothing to Redo');
+          return;
+        }
+        triggerRefresh({ treePaths: result.affectedDirs.map((d) => normalizeWinPath(d)) });
+        emit('mhz-refresh-files').catch(() => {});
+        if (result.selectPaths && result.selectPaths.length > 0) {
+          const normCur = normalizeWinPath(selectedRef.current);
+          const matching = result.selectPaths.filter((p) => getParentNormPath(p) === normCur);
+          if (matching.length > 0) {
+            setFilesSelected(new Set(matching));
+            setTimeout(() => setFilesSelected(new Set(matching)), 80);
+          }
+        }
+        showUndoToast(`${isUndo ? '↩ Undo' : '↪ Redo'}: ${result.label}`);
+      } catch (err) {
+        showUndoToast(`${isUndo ? 'Undo' : 'Redo'} failed: ${String(err)}`, true);
+      }
+    };
+
+    window.addEventListener('keydown', onUndoRedoKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onUndoRedoKeyDown);
+      if (undoToastTimerRef.current) clearTimeout(undoToastTimerRef.current);
+    };
+  }, [triggerRefresh, showUndoToast]);
+
   return (
     <>
       {searchViewElement}
@@ -1456,6 +1547,7 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
               }}
               onOpenWebFolder={handleSelectAndOpenWebFolder}
               onFocusedExternalIdChange={setFocusedQaExternalId}
+              onMove={handleMove}
             />
 
             {/* 🌐 Web Folders Section */}
@@ -2259,6 +2351,31 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
           okLabel={confirmState.okLabel || 'Yes'}
           cancelLabel={confirmState.cancelLabel || 'No'}
         />
+        {undoToast && (
+          <div
+            style={{
+              position: 'fixed',
+              bottom: '36px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 99999,
+              padding: '8px 16px',
+              borderRadius: '8px',
+              fontSize: '12.5px',
+              fontWeight: 600,
+              backgroundColor: undoToast.isError ? 'rgba(127, 29, 29, 0.95)' : 'rgba(15, 23, 42, 0.95)',
+              color: undoToast.isError ? '#fecaca' : '#e0f2fe',
+              border: undoToast.isError
+                ? '1px solid rgba(248, 113, 113, 0.55)'
+                : '1px solid rgba(56, 189, 248, 0.5)',
+              boxShadow: '0 10px 25px rgba(0, 0, 0, 0.55)',
+              pointerEvents: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {undoToast.text}
+          </div>
+        )}
       </div>
     </>
   );

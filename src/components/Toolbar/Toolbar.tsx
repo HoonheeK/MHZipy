@@ -21,6 +21,7 @@ import {
   Terminal,
   FileText,
   ExternalLink,
+  ScrollText,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
@@ -35,6 +36,7 @@ export interface ToolbarProps {
   onOpenSource: () => void;
   onPreference: () => void;
   onLicense: () => void;
+  onActivityLog?: () => void;
 
   // Navigation
   onBack: () => void;
@@ -89,6 +91,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onOpenSource,
   onPreference,
   onLicense,
+  onActivityLog,
   onBack,
   canGoBack,
   onNext,
@@ -508,6 +511,20 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 <ShieldCheck size={15} />
                 <span className="menu-text">{t('preferences.license', 'License')}</span>
               </button>
+
+              {onActivityLog && (
+                <button
+                  type="button"
+                  className="brand-menu-item"
+                  onClick={() => {
+                    setIsBrandMenuOpen(false);
+                    onActivityLog();
+                  }}
+                >
+                  <ScrollText size={15} />
+                  <span className="menu-text">{t('menu.activityLog', 'Activity Log')}</span>
+                </button>
+              )}
 
               <div className="brand-menu-divider" />
 
