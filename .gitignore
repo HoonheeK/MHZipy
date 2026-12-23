@@ -25,3 +25,6 @@ dist-ssr
 *.env
 *.key
 
+
+# Large local benchmark files
+test_100mb_*

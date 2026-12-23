@@ -90,6 +90,9 @@ interface AppConfig {
   activityLogMaxSizeMb?: number;
   searchEnabled?: boolean;
   mftIndexEnabled?: boolean;
+  mftChangeMonitorEnabled?: boolean;
+  mftChangeMonitorMode?: 'search' | 'drive' | 'both';
+  mftChangeExcludePatterns?: string[];
   zoomLevel?: number;
   webFolders?: WebFolderItem[];
 }

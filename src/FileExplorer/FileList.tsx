@@ -46,7 +46,10 @@ const isImageFile = (fileName: string) => {
 
 const isVideoFile = (fileName: string) => {
   const ext = fileName.toLowerCase().split('.').pop() || '';
-  return ['mp4', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'm4v', '3gp', 'ts', 'asf', 'rmvb'].includes(ext);
+  return [
+    'mp4', 'mkv', 'webm', 'mov', 'avi', 'wmv', 'flv', 'm4v', '3gp', 'ts', 'asf', 'rmvb',
+    'mp3', 'wav', 'm4a', 'flac', 'ogg', 'aac', 'wma', 'opus', 'weba',
+  ].includes(ext);
 };
 
 // 재사용 가능한 Intl 포매터/콜레이터 (매 렌더·비교마다 새로 생성하지 않음)
@@ -1919,7 +1922,7 @@ const FileList = memo(function FileList({
       if (!info.is_video) {
         showMessage(
           'Unsupported File Content',
-          `Cannot open "${fileName}" with Video Player.\n\nDetected file content: ${info.detected_kind}.\nVideo Player requires valid video stream content (MP4, MKV, WebM, MOV, AVI, WMV, FLV, MPEG).`
+          `Cannot open "${fileName}" with Media Player.\n\nDetected file content: ${info.detected_kind}.\nMedia Player requires valid video or audio content (MP4, MKV, WebM, MOV, AVI, MP3, WAV, FLAC, OGG, M4A, AAC, Opus).`
         );
         return;
       }

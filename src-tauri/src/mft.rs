@@ -15,9 +15,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Ioctl::{
     FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, MFT_ENUM_DATA_V0,
-    READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_FILE_CREATE,
-    USN_REASON_FILE_DELETE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME,
-    USN_RECORD_COMMON_HEADER, USN_RECORD_V2,
+    READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
+    USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME, USN_RECORD_COMMON_HEADER,
+    USN_RECORD_V2,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 
@@ -717,7 +717,10 @@ impl MftIndex {
 
         // 선택된 폴더가 있는데 현재 MFT 드라이브와 일치하는 경로가 하나도 없으면 즉시 빈 결과 반환
         if !normalized_folders.is_empty() {
-            let drive_prefix = format!("{}:", self.drive_letter.trim_end_matches(':').to_lowercase());
+            let drive_prefix = format!(
+                "{}:",
+                self.drive_letter.trim_end_matches(':').to_lowercase()
+            );
             let has_matching_drive = normalized_folders
                 .iter()
                 .any(|(clean, _)| clean.starts_with(&drive_prefix));
@@ -733,7 +736,12 @@ impl MftIndex {
             .map(|terms| {
                 terms
                     .iter()
-                    .map(|t| t.trim().trim_start_matches('-').replace('/', "\\").to_lowercase())
+                    .map(|t| {
+                        t.trim()
+                            .trim_start_matches('-')
+                            .replace('/', "\\")
+                            .to_lowercase()
+                    })
                     .filter(|t| !t.is_empty())
                     .collect()
             })
@@ -741,10 +749,7 @@ impl MftIndex {
 
         let mut include_tokens: Vec<String> = Vec::new();
         let regex = if use_regex {
-            RegexBuilder::new(query)
-                .case_insensitive(true)
-                .build()
-                .ok()
+            RegexBuilder::new(query).case_insensitive(true).build().ok()
         } else {
             for raw_tok in query.split_whitespace() {
                 if raw_tok.len() > 1 && raw_tok.starts_with('-') {
@@ -759,14 +764,12 @@ impl MftIndex {
             None
         };
 
-        let single_ascii_token: Option<Vec<u8>> = if !use_regex
-            && include_tokens.len() == 1
-            && include_tokens[0].is_ascii()
-        {
-            Some(include_tokens[0].as_bytes().to_vec())
-        } else {
-            None
-        };
+        let single_ascii_token: Option<Vec<u8>> =
+            if !use_regex && include_tokens.len() == 1 && include_tokens[0].is_ascii() {
+                Some(include_tokens[0].as_bytes().to_vec())
+            } else {
+                None
+            };
 
         const MAX_MATCHES: usize = 500;
         let found_count = AtomicUsize::new(0);
@@ -785,17 +788,40 @@ impl MftIndex {
                     Some(idx) if idx > 0 => {
                         let ext = name[idx + 1..].to_ascii_lowercase();
                         match type_filter {
-                            "Image" => matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg"),
-                            "Video" => matches!(ext.as_str(), "mp4" | "mkv" | "avi" | "mov" | "webm"),
+                            "Image" => matches!(
+                                ext.as_str(),
+                                "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg"
+                            ),
+                            "Video" => {
+                                matches!(ext.as_str(), "mp4" | "mkv" | "avi" | "mov" | "webm")
+                            }
                             "Audio" => matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "flac"),
-                            "Archive" => matches!(ext.as_str(), "zip" | "rar" | "7z" | "tar" | "gz"),
+                            "Archive" => {
+                                matches!(ext.as_str(), "zip" | "rar" | "7z" | "tar" | "gz")
+                            }
                             "Document" => matches!(
                                 ext.as_str(),
-                                "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md"
+                                "pdf"
+                                    | "doc"
+                                    | "docx"
+                                    | "xls"
+                                    | "xlsx"
+                                    | "ppt"
+                                    | "pptx"
+                                    | "txt"
+                                    | "md"
                             ),
                             "Code" => matches!(
                                 ext.as_str(),
-                                "js" | "ts" | "tsx" | "jsx" | "html" | "css" | "json" | "rs" | "py" | "java"
+                                "js" | "ts"
+                                    | "tsx"
+                                    | "jsx"
+                                    | "html"
+                                    | "css"
+                                    | "json"
+                                    | "rs"
+                                    | "py"
+                                    | "java"
                             ),
                             _ => true,
                         }
@@ -853,9 +879,9 @@ impl MftIndex {
                 if !normalized_folders.is_empty() || !all_excludes.is_empty() {
                     let path_lower = path.to_string_lossy().to_lowercase();
                     if !normalized_folders.is_empty() {
-                        let in_folder = normalized_folders
-                            .iter()
-                            .any(|(clean, prefix)| path_lower.starts_with(prefix) || path_lower == *clean);
+                        let in_folder = normalized_folders.iter().any(|(clean, prefix)| {
+                            path_lower.starts_with(prefix) || path_lower == *clean
+                        });
                         if !in_folder {
                             return None;
                         }
@@ -875,5 +901,85 @@ impl MftIndex {
             .collect();
 
         matched_paths.into_iter().take(MAX_MATCHES).collect()
+    }
+
+    /// 현재 메모리의 MFT 인덱스를 컴팩트 스냅샷 데이터로 추출 (드라이브 전체 변화 비교용)
+    pub fn export_compact_snapshot(&self) -> Result<MftDriveSnapshotDump, String> {
+        let store = self
+            .store
+            .read()
+            .map_err(|_| "Failed to lock MFT store".to_string())?;
+        if store.entries.is_empty() {
+            return Err("MFT index is empty. Please build the MFT index first.".to_string());
+        }
+        let entries = store
+            .entries
+            .iter()
+            .map(|e| MftSnapshotEntry {
+                frn: e.frn,
+                parent_frn: e.parent_frn,
+                name_offset: e.name_offset,
+                name_len: e.name_len,
+                is_dir: (e.flags & FLAG_IS_DIR) != 0,
+            })
+            .collect();
+        Ok(MftDriveSnapshotDump {
+            drive_letter: self.drive_letter.clone(),
+            entries,
+            names_buf: store.names_buf.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MftSnapshotEntry {
+    pub frn: u64,
+    pub parent_frn: u64,
+    pub name_offset: u32,
+    pub name_len: u16,
+    pub is_dir: bool,
+}
+
+pub struct MftDriveSnapshotDump {
+    pub drive_letter: String,
+    pub entries: Vec<MftSnapshotEntry>,
+    pub names_buf: Vec<u8>,
+}
+
+impl MftDriveSnapshotDump {
+    #[inline]
+    pub fn name_str(&self, e: &MftSnapshotEntry) -> &str {
+        let start = e.name_offset as usize;
+        let end = (start + e.name_len as usize).min(self.names_buf.len());
+        std::str::from_utf8(&self.names_buf[start..end]).unwrap_or("")
+    }
+
+    pub fn reconstruct_path(&self, frn_map: &HashMap<u64, usize>, frn: u64) -> Option<String> {
+        let mut parts: Vec<&str> = Vec::with_capacity(12);
+        let mut cur = frn;
+        for _ in 0..64 {
+            let Some(&idx) = frn_map.get(&cur) else {
+                break;
+            };
+            let entry = &self.entries[idx];
+            parts.push(self.name_str(entry));
+            if entry.parent_frn == cur || entry.parent_frn == 0 {
+                break;
+            }
+            cur = entry.parent_frn;
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(64);
+        out.push_str(&self.drive_letter);
+        out.push_str(":\\");
+        for (i, part) in parts.iter().rev().enumerate() {
+            if i > 0 {
+                out.push('\\');
+            }
+            out.push_str(part);
+        }
+        Some(out)
     }
 }

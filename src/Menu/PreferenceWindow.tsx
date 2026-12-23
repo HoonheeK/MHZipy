@@ -30,6 +30,9 @@ interface StoredConfig {
   activityLogMaxSizeMb?: number;
   searchEnabled?: boolean;
   mftIndexEnabled?: boolean;
+  mftChangeMonitorEnabled?: boolean;
+  mftChangeMonitorMode?: 'search' | 'drive' | 'both';
+  mftChangeExcludePatterns?: string[];
   [key: string]: any;
 }
 
@@ -99,10 +102,14 @@ export const PreferenceWindow: React.FC = () => {
       newActivityLogDir?: string,
       newActivityLogMaxSizeMb?: number,
       newSearchEnabled?: boolean,
-      newMftIndexEnabled?: boolean
+      newMftIndexEnabled?: boolean,
+      newMftChangeMonitorEnabled?: boolean,
+      newMftChangeMonitorMode?: 'search' | 'drive' | 'both',
+      newMftChangeExcludePatterns?: string[]
     ) => {
       const effectiveSearchEnabled = newSearchEnabled !== false;
       const effectiveMftIndexEnabled = effectiveSearchEnabled && newMftIndexEnabled !== false;
+      const effectiveMftChangeMonitorEnabled = effectiveSearchEnabled && newMftChangeMonitorEnabled === true;
       const updates: StoredConfig = {
         defaultPath: newDefault,
         quickAccess: newQuick ?? config?.quickAccess ?? [],
@@ -125,6 +132,9 @@ export const PreferenceWindow: React.FC = () => {
         activityLogMaxSizeMb: newActivityLogMaxSizeMb || 2,
         searchEnabled: effectiveSearchEnabled,
         mftIndexEnabled: effectiveMftIndexEnabled,
+        mftChangeMonitorEnabled: effectiveMftChangeMonitorEnabled,
+        mftChangeMonitorMode: newMftChangeMonitorMode || 'both',
+        mftChangeExcludePatterns: newMftChangeExcludePatterns,
       };
 
       try {
@@ -199,6 +209,9 @@ export const PreferenceWindow: React.FC = () => {
       initialActivityLogMaxSizeMb={config.activityLogMaxSizeMb}
       initialSearchEnabled={config.searchEnabled}
       initialMftIndexEnabled={config.mftIndexEnabled}
+      initialMftChangeMonitorEnabled={config.mftChangeMonitorEnabled}
+      initialMftChangeMonitorMode={config.mftChangeMonitorMode}
+      initialMftChangeExcludePatterns={config.mftChangeExcludePatterns}
       onSave={handleSave}
     />
   );

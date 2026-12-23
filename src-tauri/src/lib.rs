@@ -17,6 +17,7 @@ use regex::RegexBuilder;
 
 mod mft;
 use mft::MftIndex;
+mod mft_snapshot;
 mod license;
 mod icon;
 mod native_dnd;
@@ -103,6 +104,39 @@ fn is_mft_index_enabled_from_config(app: &AppHandle) -> bool {
 #[tauri::command]
 fn set_mft_index_config(enabled: bool) {
     MFT_INDEX_ENABLED.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn mft_save_drive_snapshot(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    name: String,
+) -> Result<mft_snapshot::MftSnapshotMeta, String> {
+    if !MFT_INDEX_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("MFT Index is disabled in Preferences.".to_string());
+    }
+    mft_snapshot::save_drive_snapshot_impl(app, state.mft.clone(), name).await
+}
+
+#[tauri::command]
+async fn mft_diff_drive_snapshot(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    snapshot_id: String,
+    exclude_patterns: Vec<String>,
+    max_items: Option<usize>,
+) -> Result<mft_snapshot::MftDiffReport, String> {
+    if !MFT_INDEX_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("MFT Index is disabled in Preferences.".to_string());
+    }
+    mft_snapshot::diff_drive_snapshot_impl(
+        app,
+        state.mft.clone(),
+        snapshot_id,
+        exclude_patterns,
+        max_items,
+    )
+    .await
 }
 
 /// 앱 데이터 디렉터리에 인덱스 파일 경로를 가져옵니다.
@@ -295,6 +329,7 @@ async fn get_folder_images(folder_path: String) -> Result<Vec<ImageFileInfo>, St
 
 const SUPPORTED_VIDEO_EXTS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "wmv", "flv", "m4v", "3gp", "ts", "asf", "rmvb",
+    "mp3", "wav", "m4a", "flac", "ogg", "aac", "wma", "opus", "weba",
 ];
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -3099,7 +3134,8 @@ fn detect_cli_target_kind(path_str: &str) -> Option<CliTargetKind> {
                 return Some(CliTargetKind::Image);
             }
             "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "flv" | "m4v" | "3gp" | "ts"
-            | "asf" | "rmvb" | "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" => {
+            | "asf" | "rmvb" | "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" | "opus"
+            | "weba" => {
                 return Some(CliTargetKind::Video);
             }
             "zip" => return Some(CliTargetKind::Zip),
@@ -4880,7 +4916,7 @@ fn register_windows_file_associations() {
         ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".ico", ".tiff", ".tif", ".gif", ".svg", ".avif", ".jfif",
         // Media (Video & Audio)
         ".mp4", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".m4v", ".3gp", ".ts", ".asf", ".rmvb",
-        ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".wma",
+        ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".wma", ".opus", ".weba",
         // PowerShell
         ".ps1",
     ];
@@ -7092,6 +7128,50 @@ fn inspect_file_content_kind_sync(path: String) -> Result<FileContentInspection,
         });
     }
 
+    // Audio Container Signatures (MP3, WAV, FLAC, OGG/Opus, AAC ADTS)
+    if n >= 12 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WAVE" {
+        return Ok(FileContentInspection {
+            detected_kind: "WAV Audio (RIFF WAVE)".to_string(),
+            is_text: false,
+            is_image: false,
+            is_pdf: false,
+            is_video: true,
+            is_zip: false,
+        });
+    }
+    if n >= 4 && &buf[0..4] == b"fLaC" {
+        return Ok(FileContentInspection {
+            detected_kind: "FLAC Lossless Audio".to_string(),
+            is_text: false,
+            is_image: false,
+            is_pdf: false,
+            is_video: true,
+            is_zip: false,
+        });
+    }
+    if n >= 4 && &buf[0..4] == b"OggS" {
+        return Ok(FileContentInspection {
+            detected_kind: "OGG / Opus Audio".to_string(),
+            is_text: false,
+            is_image: false,
+            is_pdf: false,
+            is_video: true,
+            is_zip: false,
+        });
+    }
+    if (n >= 3 && &buf[0..3] == b"ID3")
+        || (n >= 2 && buf[0] == 0xFF && (buf[1] & 0xE0) == 0xE0 && (buf[1] & 0x06) != 0x00)
+    {
+        return Ok(FileContentInspection {
+            detected_kind: "MP3 / AAC Audio".to_string(),
+            is_text: false,
+            is_image: false,
+            is_pdf: false,
+            is_video: true,
+            is_zip: false,
+        });
+    }
+
     // 5. Known non-text binary signatures (EXE/DLL, ELF, OLE2 Office, RAR, 7z)
     if n >= 2 && &buf[0..2] == b"MZ" {
         return Ok(FileContentInspection {
@@ -7977,6 +8057,15 @@ pub fn run() {
             build_mft_index,
             search_mft,
             set_mft_index_config,
+            mft_save_drive_snapshot,
+            mft_diff_drive_snapshot,
+            mft_snapshot::mft_list_snapshots,
+            mft_snapshot::mft_delete_snapshot,
+            mft_snapshot::mft_save_search_snapshot,
+            mft_snapshot::mft_diff_search_snapshot,
+            mft_snapshot::mft_save_folder_snapshot,
+            mft_snapshot::mft_diff_folder_snapshot,
+            mft_snapshot::mft_export_diff_report,
             delete_to_trash,
             restore_from_trash,
             move_exact_pairs,

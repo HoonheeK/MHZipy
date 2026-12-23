@@ -30,6 +30,9 @@ interface PreferenceDialogProps {
   initialActivityLogMaxSizeMb?: number;
   initialSearchEnabled?: boolean;
   initialMftIndexEnabled?: boolean;
+  initialMftChangeMonitorEnabled?: boolean;
+  initialMftChangeMonitorMode?: 'search' | 'drive' | 'both';
+  initialMftChangeExcludePatterns?: string[];
   licenseInfo?: any;
   onActivateLicense?: (email: string, code: string) => Promise<void>;
   onSave: (
@@ -53,9 +56,24 @@ interface PreferenceDialogProps {
     newActivityLogDir?: string,
     newActivityLogMaxSizeMb?: number,
     newSearchEnabled?: boolean,
-    newMftIndexEnabled?: boolean
+    newMftIndexEnabled?: boolean,
+    newMftChangeMonitorEnabled?: boolean,
+    newMftChangeMonitorMode?: 'search' | 'drive' | 'both',
+    newMftChangeExcludePatterns?: string[]
   ) => void | Promise<void>;
 }
+
+export const DEFAULT_MFT_EXCLUDE_PATTERNS: string[] = [
+  'C:\\Windows\\',
+  '\\AppData\\Local\\Temp\\',
+  '\\AppData\\Local\\Google\\Chrome\\',
+  '\\AppData\\Local\\Microsoft\\Edge\\',
+  '\\$Recycle.Bin\\',
+  '\\System Volume Information\\',
+  '\\node_modules\\',
+  '\\.git\\objects\\',
+  '\\target\\',
+];
 
 const DEFAULT_COLUMN_SETTINGS = [
   { key: 'name', visible: true },
@@ -67,7 +85,7 @@ const DEFAULT_COLUMN_SETTINGS = [
   { key: 'path', visible: true },
 ];
 
-export default function PreferenceDialog({ isOpen, standalone = false, onClose, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialUseMarkdownEditor, initialUseExcelViewer, initialUseZipViewer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, initialActivityLogEnabled, initialActivityLogDir, initialActivityLogMaxSizeMb, initialSearchEnabled, initialMftIndexEnabled, licenseInfo: _licenseInfo, onActivateLicense: _onActivateLicense, onSave }: PreferenceDialogProps) {
+export default function PreferenceDialog({ isOpen, standalone = false, onClose, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialUseMarkdownEditor, initialUseExcelViewer, initialUseZipViewer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, initialActivityLogEnabled, initialActivityLogDir, initialActivityLogMaxSizeMb, initialSearchEnabled, initialMftIndexEnabled, initialMftChangeMonitorEnabled, initialMftChangeMonitorMode, initialMftChangeExcludePatterns, licenseInfo: _licenseInfo, onActivateLicense: _onActivateLicense, onSave }: PreferenceDialogProps) {
   const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<'General' | 'Folder' | 'Apps'>('General');
   const [path, setPath] = useState(initialDefaultPath || '');
@@ -91,6 +109,15 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
   const [defaultLogDir, setDefaultLogDir] = useState<string>('');
   const [searchEnabled, setSearchEnabled] = useState<boolean>(initialSearchEnabled !== false);
   const [mftIndexEnabled, setMftIndexEnabled] = useState<boolean>(initialMftIndexEnabled !== false);
+  // Default OFF as requested
+  const [mftChangeMonitorEnabled, setMftChangeMonitorEnabled] = useState<boolean>(initialMftChangeMonitorEnabled === true);
+  const [mftChangeMonitorMode, setMftChangeMonitorMode] = useState<'search' | 'drive' | 'both'>(initialMftChangeMonitorMode || 'both');
+  const [mftExcludeText, setMftExcludeText] = useState<string>(
+    (initialMftChangeExcludePatterns && initialMftChangeExcludePatterns.length > 0
+      ? initialMftChangeExcludePatterns
+      : DEFAULT_MFT_EXCLUDE_PATTERNS
+    ).join('\n')
+  );
 
   // Dragging state
   const [position, setPosition] = useState({ x: 0, y: 0 });
@@ -126,12 +153,20 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
       setActivityLogMaxSizeMb(initialActivityLogMaxSizeMb || 2);
       setSearchEnabled(initialSearchEnabled !== false);
       setMftIndexEnabled(initialMftIndexEnabled !== false);
+      setMftChangeMonitorEnabled(initialMftChangeMonitorEnabled === true);
+      setMftChangeMonitorMode(initialMftChangeMonitorMode || 'both');
+      setMftExcludeText(
+        (initialMftChangeExcludePatterns && initialMftChangeExcludePatterns.length > 0
+          ? initialMftChangeExcludePatterns
+          : DEFAULT_MFT_EXCLUDE_PATTERNS
+        ).join('\n')
+      );
       setPosition({ x: 0, y: 0 });
       invoke<string>('get_default_activity_log_dir')
         .then((dir) => setDefaultLogDir(dir))
         .catch(() => { });
     }
-  }, [isOpen, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialUseMarkdownEditor, initialUseExcelViewer, initialUseZipViewer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, initialActivityLogEnabled, initialActivityLogDir, initialActivityLogMaxSizeMb, initialSearchEnabled, initialMftIndexEnabled]);
+  }, [isOpen, initialDefaultPath, initialQuickAccessFolders, initialEditableFolders, initialReadonlyFolders, initialColumnSettings, initialLanguage, initialUsePdfWorker, initialUseImageViewer, initialUseVideoPlayer, initialUseMarkdownEditor, initialUseExcelViewer, initialUseZipViewer, initialLicenseEmail, initialLicenseCode, initialDisableUpdateCheck, initialPdfExportPath, initialActivityLogEnabled, initialActivityLogDir, initialActivityLogMaxSizeMb, initialSearchEnabled, initialMftIndexEnabled, initialMftChangeMonitorEnabled, initialMftChangeMonitorMode, initialMftChangeExcludePatterns]);
 
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
@@ -229,7 +264,36 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
     // Ensure editable/readonly do not contain the same paths: editable takes precedence
     const finalEditable = Array.from(new Set(editable));
     const finalReadonly = Array.from(new Set(readonly.filter(r => !finalEditable.includes(r))));
-    await onSave(path, initialQuickAccessFolders, finalEditable, finalReadonly, columnSettings, language, usePdfWorker, licenseEmail, licenseCode, disableUpdateCheck, pdfExportPath, useImageViewer, useVideoPlayer, useMarkdownEditor, useExcelViewer, useZipViewer, activityLogEnabled, activityLogDir.trim(), activityLogMaxSizeMb, searchEnabled, searchEnabled ? mftIndexEnabled : false);
+    const parsedExcludes = mftExcludeText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    await onSave(
+      path,
+      initialQuickAccessFolders,
+      finalEditable,
+      finalReadonly,
+      columnSettings,
+      language,
+      usePdfWorker,
+      licenseEmail,
+      licenseCode,
+      disableUpdateCheck,
+      pdfExportPath,
+      useImageViewer,
+      useVideoPlayer,
+      useMarkdownEditor,
+      useExcelViewer,
+      useZipViewer,
+      activityLogEnabled,
+      activityLogDir.trim(),
+      activityLogMaxSizeMb,
+      searchEnabled,
+      searchEnabled ? mftIndexEnabled : false,
+      searchEnabled ? mftChangeMonitorEnabled : false,
+      mftChangeMonitorMode,
+      parsedExcludes
+    );
     onClose();
   };
 
@@ -500,6 +564,108 @@ export default function PreferenceDialog({ isOpen, standalone = false, onClose, 
                     />
                     <span>{t('preferences.mftIndexEnable', 'Enable MFT Index (Instant Search - Requires Administrator)')}</span>
                   </label>
+
+                  {/* MFT Change Monitor (Default OFF) */}
+                  <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        cursor: searchEnabled ? 'pointer' : 'not-allowed',
+                        color: searchEnabled ? '#f1f5f9' : '#64748b',
+                        fontSize: '0.86rem',
+                        fontWeight: 600,
+                        opacity: searchEnabled ? 1 : 0.6,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={searchEnabled && mftChangeMonitorEnabled}
+                        disabled={!searchEnabled}
+                        onChange={(e) => setMftChangeMonitorEnabled(e.target.checked)}
+                      />
+                      <span>{t('preferences.mftChangeMonitorEnable', 'Enable MFT Change Monitor (Snapshot & Diff — Default: Off)')}</span>
+                    </label>
+
+                    {searchEnabled && mftChangeMonitorEnabled && (
+                      <div style={{ marginLeft: '22px', marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: 600 }}>
+                          {t('preferences.mftChangeMonitorModeLabel', 'Monitoring Mode:')}
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.82rem', color: '#e2e8f0' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                            <input
+                              type="radio"
+                              name="mftChangeMonitorMode"
+                              checked={mftChangeMonitorMode === 'search'}
+                              onChange={() => setMftChangeMonitorMode('search')}
+                            />
+                            <span>1. Search Result / Folder Snapshot Diff only</span>
+                          </label>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                            <input
+                              type="radio"
+                              name="mftChangeMonitorMode"
+                              checked={mftChangeMonitorMode === 'drive'}
+                              onChange={() => setMftChangeMonitorMode('drive')}
+                            />
+                            <span>2. Full Drive MFT Snapshot Diff only (Noise-filtered)</span>
+                          </label>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                            <input
+                              type="radio"
+                              name="mftChangeMonitorMode"
+                              checked={mftChangeMonitorMode === 'both'}
+                              onChange={() => setMftChangeMonitorMode('both')}
+                            />
+                            <span>Both (1 + 2: Search/Folder & Full Drive Monitor)</span>
+                          </label>
+                        </div>
+
+                        <div style={{ marginTop: '4px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                            <span style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: 600 }}>
+                              Noise Exclusion Filters (one path pattern per line):
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setMftExcludeText(DEFAULT_MFT_EXCLUDE_PATTERNS.join('\n'))}
+                              style={{
+                                fontSize: '0.72rem',
+                                padding: '2px 7px',
+                                borderRadius: '4px',
+                                border: '1px solid rgba(148,163,184,0.3)',
+                                background: '#1e293b',
+                                color: '#cbd5e1',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Reset Defaults
+                            </button>
+                          </div>
+                          <textarea
+                            value={mftExcludeText}
+                            onChange={(e) => setMftExcludeText(e.target.value)}
+                            rows={4}
+                            spellCheck={false}
+                            style={{
+                              width: '100%',
+                              boxSizing: 'border-box',
+                              background: '#0b0f19',
+                              color: '#e2e8f0',
+                              border: '1px solid rgba(255,255,255,0.12)',
+                              borderRadius: '5px',
+                              padding: '6px 8px',
+                              fontFamily: 'Consolas, monospace',
+                              fontSize: '0.76rem',
+                              resize: 'vertical',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <p style={{ fontSize: '0.74rem', color: '#94a3b8', marginTop: '8px', marginBottom: 0, lineHeight: 1.45 }}>
                   {t('preferences.mftIndexDesc', 'Uncheck MFT Index to run without Administrator privileges (Instant Search & NTFS MFT indexing will be disabled; Standard folder search remains available). Uncheck Search to hide the Search view completely.')}

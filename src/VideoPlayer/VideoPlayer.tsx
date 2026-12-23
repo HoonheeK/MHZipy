@@ -7,6 +7,7 @@ import { PlayerControls } from './PlayerControls';
 import { Playlist } from './Playlist';
 import {
   Film,
+  Music,
   Play,
   Pause,
   RotateCcw,
@@ -60,10 +61,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
 
   // 현재 재생 중인 파일 형식(video / audio)에 맞는 전용 윈도우 앱 아이콘 적용
   const activeMediaName = (currentIndex >= 0 && playlist[currentIndex]?.file_name) || initialFilePath || '';
+  const isAudioExt = getMhzipyFileIconKind(activeMediaName) === 'audio';
+  const isAudioOnly = isAudioExt || (duration > 0 && videoDimensions.width === 0 && videoDimensions.height === 0);
   useEffect(() => {
-    const kind = getMhzipyFileIconKind(activeMediaName) === 'audio' ? 'audio' : 'video';
+    const kind = isAudioOnly ? 'audio' : 'video';
     invoke('set_window_icon_by_kind', { kind }).catch(() => {});
-  }, [activeMediaName]);
+  }, [isAudioOnly]);
 
   const showOsd = useCallback((icon: React.ReactNode, text: string) => {
     if (osdTimerRef.current) {
@@ -245,7 +248,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
   // 창 제목 업데이트
   useEffect(() => {
     if (currentVideo) {
-      const title = `${currentVideo.file_name} - MHFiles Video Player`;
+      const title = `${currentVideo.file_name} - MHFiles Media Player`;
       getCurrentWindow().setTitle(title).catch(() => {});
     }
   }, [currentVideo]);
@@ -645,7 +648,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
     <div
       ref={appContainerRef}
       className={`video-player-container ${isFullscreen ? 'is-fullscreen' : ''} ${
-        hideControls ? 'hide-controls' : ''
+        hideControls && !isAudioOnly ? 'hide-controls' : ''
       }`}
       onMouseMove={handleMouseMove}
     >
@@ -658,11 +661,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
           onDoubleClick={handleToggleMaximize}
         >
           <div className="titlebar-brand" data-tauri-drag-region>
-            <Film size={16} color="#38bdf8" />
+            {isAudioOnly ? <Music size={16} color="#a78bfa" /> : <Film size={16} color="#38bdf8" />}
             <span className="titlebar-text" data-tauri-drag-region>
-              {currentVideo ? currentVideo.file_name : 'MHFiles Video Player'}
+              {currentVideo ? currentVideo.file_name : 'MHFiles Media Player'}
             </span>
-            <span className="titlebar-badge">Player</span>
+            <span className="titlebar-badge">{isAudioOnly ? 'Audio' : 'Media'}</span>
           </div>
 
           <div className="window-controls">
@@ -705,7 +708,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
                 ref={videoRef}
                 key={currentVideo.path}
                 src={mediaSrc}
-                className="video-element"
+                className={isAudioOnly ? 'video-element audio-hidden-video' : 'video-element'}
                 autoPlay={isPlaying}
                 onTimeUpdate={handleTimeUpdate}
                 onLoadedMetadata={handleLoadedMetadata}
@@ -713,6 +716,26 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({ initialFilePath }) => 
                 onCanPlay={(e) => updateMediaDuration(e.currentTarget)}
                 onEnded={playNext}
               />
+              {isAudioOnly && (
+                <div className="audio-stage">
+                  <div className={`audio-disc ${isPlaying ? 'playing' : ''}`}>
+                    <Music size={54} color="#c4b5fd" />
+                  </div>
+                  <div className={`audio-eq-bars ${isPlaying ? 'playing' : ''}`}>
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                  <div className="audio-track-title" title={currentVideo.file_name}>
+                    {currentVideo.file_name}
+                  </div>
+                  <div className="audio-format-badge">
+                    {(currentVideo.file_name.split('.').pop() || 'AUDIO').toUpperCase()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

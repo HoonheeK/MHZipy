@@ -135,8 +135,10 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
 
   // Selection & Focus state
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
+  const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [anchorItemId, setAnchorItemId] = useState<string | null>(null);
+  const [anchorGroupId, setAnchorGroupId] = useState<string | null>(null);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
 
   // Clipboard (Ctrl+C / Ctrl+X / Ctrl+V)
@@ -147,13 +149,18 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
 
   // Drag & Drop state
   const [dragOverGroupId, setDragOverGroupId] = useState<string | 'ROOT' | null>(null);
+  const [dragReorderTarget, setDragReorderTarget] = useState<{
+    targetId: string;
+    position: 'before' | 'after' | 'inside';
+  } | null>(null);
   const [dragOverFileTarget, setDragOverFileTarget] = useState<{ id: string; op: 'move' | 'copy' } | null>(null);
 
   useEffect(() => {
-    if (!dragOverFileTarget && !dragOverGroupId) return;
+    if (!dragOverFileTarget && !dragOverGroupId && !dragReorderTarget) return;
     const clear = () => {
       setDragOverFileTarget(null);
       setDragOverGroupId(null);
+      setDragReorderTarget(null);
     };
     window.addEventListener('dragend', clear);
     window.addEventListener('drop', clear);
@@ -161,7 +168,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
       window.removeEventListener('dragend', clear);
       window.removeEventListener('drop', clear);
     };
-  }, [dragOverFileTarget, dragOverGroupId]);
+  }, [dragOverFileTarget, dragOverGroupId, dragReorderTarget]);
 
   // Inline Rename state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null);
@@ -289,9 +296,9 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
 
     if (!q) {
       const traverse = (parentId: string | null, depth: number) => {
-        const childGroups = groups
-          .filter((g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === parentId)
-          .sort((a, b) => a.name.localeCompare(b.name));
+        const childGroups = groups.filter(
+          (g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === parentId
+        );
 
         for (const grp of childGroups) {
           result.push({
@@ -370,9 +377,9 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     };
 
     const traverseFiltered = (parentId: string | null, depth: number, ancestorMatched: boolean) => {
-      const childGroups = groups
-        .filter((g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === parentId)
-        .sort((a, b) => a.name.localeCompare(b.name));
+      const childGroups = groups.filter(
+        (g) => (g.parentId && validGroupIds.has(g.parentId) ? g.parentId : null) === parentId
+      );
 
       for (const grp of childGroups) {
         const selfMatches = matchesText([grp.name]);
@@ -833,6 +840,37 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     if (node.kind === 'group') {
       setActiveGroupId(node.id);
       setFocusedNodeId(node.id);
+      setSelectedItemIds(new Set());
+
+      if (e.shiftKey && anchorGroupId) {
+        const groupNodes = visibleNodes.filter((v) => v.kind === 'group');
+        const aIdx = groupNodes.findIndex((v) => v.id === anchorGroupId);
+        const tIdx = groupNodes.findIndex((v) => v.id === node.id);
+        if (aIdx !== -1 && tIdx !== -1) {
+          const start = Math.min(aIdx, tIdx);
+          const end = Math.max(aIdx, tIdx);
+          const range = new Set<string>();
+          for (let i = start; i <= end; i++) {
+            range.add(groupNodes[i].id);
+          }
+          setSelectedGroupIds(range);
+          return;
+        }
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        setSelectedGroupIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(node.id)) next.delete(node.id);
+          else next.add(node.id);
+          return next;
+        });
+        setAnchorGroupId(node.id);
+        return;
+      }
+
+      setSelectedGroupIds(new Set([node.id]));
+      setAnchorGroupId(node.id);
       setExpandedGroupIds((prev) => {
         const next = new Set(prev);
         if (next.has(node.id)) next.delete(node.id);
@@ -844,6 +882,7 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     }
 
     const item = node.item!;
+    setSelectedGroupIds(new Set());
     setActiveGroupId(item.parentId ?? null);
     setFocusedNodeId(item.id);
     openQuickAccessItem(item);
@@ -1068,6 +1107,107 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
       return;
     }
 
+    // Move selected item(s) or group(s) up/down via Ctrl+ArrowUp / Ctrl+ArrowDown
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const dir: 'up' | 'down' = e.key === 'ArrowUp' ? 'up' : 'down';
+
+      const moveSiblings = <T extends { id: string; parentId: string | null }>(
+        list: T[],
+        selectedIds: Set<string>
+      ): T[] | null => {
+        if (selectedIds.size === 0) return null;
+        const validGroupSet = new Set(groups.map((g) => g.id));
+        const normParent = (pid: string | null) => (pid && validGroupSet.has(pid) ? pid : null);
+
+        // Group indices by parentId
+        const byParent = new Map<string, number[]>();
+        list.forEach((entry, idx) => {
+          const pKey = normParent(entry.parentId) ?? '__ROOT__';
+          let arr = byParent.get(pKey);
+          if (!arr) {
+            arr = [];
+            byParent.set(pKey, arr);
+          }
+          arr.push(idx);
+        });
+
+        const next = [...list];
+        let movedAny = false;
+
+        byParent.forEach((indices) => {
+          if (indices.length < 2) return;
+          if (dir === 'up') {
+            for (let i = 1; i < indices.length; i++) {
+              const curIdx = indices[i];
+              const prevIdx = indices[i - 1];
+              if (selectedIds.has(next[curIdx].id) && !selectedIds.has(next[prevIdx].id)) {
+                const tmp = next[prevIdx];
+                next[prevIdx] = next[curIdx];
+                next[curIdx] = tmp;
+                movedAny = true;
+              }
+            }
+          } else {
+            for (let i = indices.length - 2; i >= 0; i--) {
+              const curIdx = indices[i];
+              const nextIdx = indices[i + 1];
+              if (selectedIds.has(next[curIdx].id) && !selectedIds.has(next[nextIdx].id)) {
+                const tmp = next[nextIdx];
+                next[nextIdx] = next[curIdx];
+                next[curIdx] = tmp;
+                movedAny = true;
+              }
+            }
+          }
+        });
+
+        return movedAny ? next : null;
+      };
+
+      const focusedQa = focusedNodeId ? visibleNodes.find((v) => v.id === focusedNodeId) : null;
+      const shouldMoveGroups =
+        selectedGroupIds.size > 0 || (focusedQa?.kind === 'group' && selectedItemIds.size === 0);
+
+      if (shouldMoveGroups) {
+        const targetGroupIds =
+          selectedGroupIds.size > 0
+            ? selectedGroupIds
+            : focusedQa?.kind === 'group'
+              ? new Set([focusedQa.id])
+              : new Set<string>();
+        const nextGroups = moveSiblings(groups, targetGroupIds);
+        if (nextGroups) {
+          setGroups(nextGroups);
+          persistTreeMeta(nextGroups, items, expandedGroupIds);
+          if (focusedNodeId) {
+            requestAnimationFrame(() => {
+              nodeElementsRef.current.get(focusedNodeId)?.scrollIntoView({ block: 'nearest' });
+            });
+          }
+        }
+      } else {
+        const targetItemIds =
+          selectedItemIds.size > 0
+            ? selectedItemIds
+            : focusedQa?.kind === 'item'
+              ? new Set([focusedQa.id])
+              : new Set<string>();
+        const nextItems = moveSiblings(items, targetItemIds);
+        if (nextItems) {
+          setItems(nextItems);
+          persistTreeMeta(groups, nextItems, expandedGroupIds);
+          onUpdateQuickAccessPaths(nextItems.map((it) => it.path));
+          if (focusedNodeId) {
+            requestAnimationFrame(() => {
+              nodeElementsRef.current.get(focusedNodeId)?.scrollIntoView({ block: 'nearest' });
+            });
+          }
+        }
+      }
+      return;
+    }
+
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (unifiedNavNodes.length === 0) return;
@@ -1097,9 +1237,30 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
         const nextNode = nextNav.qaNode;
         if (nextNode.kind === 'group') {
           setActiveGroupId(nextNode.id);
-          if (!e.shiftKey) setSelectedItemIds(new Set());
+          if (e.shiftKey) {
+            setSelectedItemIds(new Set());
+            const groupNodes = visibleNodes.filter((v) => v.kind === 'group');
+            const gNextIdx = groupNodes.findIndex((v) => v.id === nextNode.id);
+            const effAnchor = anchorGroupId || nextNode.id;
+            if (!anchorGroupId) setAnchorGroupId(effAnchor);
+            const aIdx = groupNodes.findIndex((v) => v.id === effAnchor);
+            if (aIdx !== -1 && gNextIdx !== -1) {
+              const start = Math.min(aIdx, gNextIdx);
+              const end = Math.max(aIdx, gNextIdx);
+              const range = new Set<string>();
+              for (let i = start; i <= end; i++) {
+                range.add(groupNodes[i].id);
+              }
+              setSelectedGroupIds(range);
+            }
+          } else {
+            setSelectedItemIds(new Set());
+            setSelectedGroupIds(new Set([nextNode.id]));
+            setAnchorGroupId(nextNode.id);
+          }
         } else {
           setActiveGroupId(nextNode.parentId);
+          setSelectedGroupIds(new Set());
           if (e.shiftKey) {
             const itemNodes = visibleNodes.filter((v) => v.kind === 'item');
             const itemNextIdx = itemNodes.findIndex((v) => v.id === nextNode.id);
@@ -1122,8 +1283,21 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
         }
       } else {
         setSelectedItemIds(new Set());
+        setSelectedGroupIds(new Set());
       }
     }
+  };
+
+  const isDescendantGroup = (candidateId: string, ancestorId: string): boolean => {
+    let cur: string | null = candidateId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      if (cur === ancestorId) return true;
+      seen.add(cur);
+      const grp = groups.find((g) => g.id === cur);
+      cur = grp?.parentId ?? null;
+    }
+    return false;
   };
 
   const handleDragStart = (e: React.DragEvent, item: QAItemNode) => {
@@ -1131,14 +1305,35 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     if (!selectedItemIds.has(item.id)) {
       dragIds = [item.id];
       setSelectedItemIds(new Set([item.id]));
+      setSelectedGroupIds(new Set());
       setAnchorItemId(item.id);
     }
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('application/x-mhz-qa-items', JSON.stringify(dragIds));
   };
 
-  const isInternalQaDrag = (dt: DataTransfer) => {
+  const handleGroupDragStart = (e: React.DragEvent, grp: QAGroupFolder) => {
+    let dragIds = Array.from(selectedGroupIds);
+    if (!selectedGroupIds.has(grp.id)) {
+      dragIds = [grp.id];
+      setSelectedGroupIds(new Set([grp.id]));
+      setSelectedItemIds(new Set());
+      setAnchorGroupId(grp.id);
+    }
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-mhz-qa-groups', JSON.stringify(dragIds));
+  };
+
+  const isInternalQaItemDrag = (dt: DataTransfer) => {
     return Array.from(dt.types || []).includes('application/x-mhz-qa-items');
+  };
+
+  const isInternalQaGroupDrag = (dt: DataTransfer) => {
+    return Array.from(dt.types || []).includes('application/x-mhz-qa-groups');
+  };
+
+  const isInternalQaDrag = (dt: DataTransfer) => {
+    return isInternalQaItemDrag(dt) || isInternalQaGroupDrag(dt);
   };
 
   const handleDropFilesOnFolder = (e: React.DragEvent, targetFolderPath: string) => {
@@ -1176,18 +1371,99 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
     }
   };
 
-  const handleDropOnGroup = (e: React.DragEvent, targetGroupId: string | null) => {
+  const handleDropOnGroup = (
+    e: React.DragEvent,
+    targetGroupId: string | null,
+    reorderPos?: { targetId: string; targetKind: 'group' | 'item'; position: 'before' | 'after' | 'inside' }
+  ) => {
     e.preventDefault();
     e.stopPropagation();
     setDragOverGroupId(null);
+    setDragReorderTarget(null);
     setDragOverFileTarget(null);
 
+    // 1. Reorder / nest Quick Access Group Folder(s)
+    const rawGroups = e.dataTransfer.getData('application/x-mhz-qa-groups');
+    if (rawGroups) {
+      try {
+        const dragIds: string[] = JSON.parse(rawGroups);
+        if (!Array.isArray(dragIds) || dragIds.length === 0) return;
+
+        // Filter out invalid drops (self or descendant)
+        const targetId = reorderPos?.targetKind === 'group' ? reorderPos.targetId : targetGroupId;
+        const validDragIds = dragIds.filter(
+          (did) => !targetId || (did !== targetId && !isDescendantGroup(targetId, did))
+        );
+        if (validDragIds.length === 0) return;
+        const dragSet = new Set(validDragIds);
+
+        if (reorderPos && reorderPos.targetKind === 'group' && reorderPos.position !== 'inside') {
+          const targetGrp = groups.find((g) => g.id === reorderPos.targetId);
+          if (!targetGrp) return;
+          const destParentId = targetGrp.parentId;
+          const moving = groups
+            .filter((g) => dragSet.has(g.id))
+            .map((g) => ({ ...g, parentId: destParentId }));
+          const remaining = groups.filter((g) => !dragSet.has(g.id));
+          const insertIdx = remaining.findIndex((g) => g.id === reorderPos.targetId);
+          if (insertIdx === -1) return;
+          const finalIdx = reorderPos.position === 'after' ? insertIdx + 1 : insertIdx;
+          const nextGroups = [
+            ...remaining.slice(0, finalIdx),
+            ...moving,
+            ...remaining.slice(finalIdx),
+          ];
+          setGroups(nextGroups);
+          persistTreeMeta(nextGroups, items, expandedGroupIds);
+          return;
+        }
+
+        // Nest inside targetGroupId (or move to ROOT when null)
+        const destParent = targetId ?? null;
+        const nextGroups = groups.map((g) =>
+          dragSet.has(g.id) ? { ...g, parentId: destParent } : g
+        );
+        const nextExpanded = new Set(expandedGroupIds);
+        if (destParent) nextExpanded.add(destParent);
+        setGroups(nextGroups);
+        setExpandedGroupIds(nextExpanded);
+        persistTreeMeta(nextGroups, items, nextExpanded);
+      } catch {}
+      return;
+    }
+
+    // 2. Reorder / move Quick Access Item(s)
     const raw = e.dataTransfer.getData('application/x-mhz-qa-items');
     if (!raw) return;
     try {
       const dragIds: string[] = JSON.parse(raw);
       if (!Array.isArray(dragIds) || dragIds.length === 0) return;
       const dragSet = new Set(dragIds);
+
+      if (reorderPos && reorderPos.targetKind === 'item' && reorderPos.position !== 'inside') {
+        if (dragSet.has(reorderPos.targetId)) return;
+        const targetItem = items.find((it) => it.id === reorderPos.targetId);
+        if (!targetItem) return;
+        const destParentId = targetItem.parentId;
+        const moving = items
+          .filter((it) => dragSet.has(it.id))
+          .map((it) => ({ ...it, parentId: destParentId }));
+        const remaining = items.filter((it) => !dragSet.has(it.id));
+        const insertIdx = remaining.findIndex((it) => it.id === reorderPos.targetId);
+        if (insertIdx === -1) return;
+        const finalIdx = reorderPos.position === 'after' ? insertIdx + 1 : insertIdx;
+        const nextItems = [
+          ...remaining.slice(0, finalIdx),
+          ...moving,
+          ...remaining.slice(finalIdx),
+        ];
+        setItems(nextItems);
+        setActiveGroupId(destParentId);
+        persistTreeMeta(groups, nextItems, expandedGroupIds);
+        onUpdateQuickAccessPaths(nextItems.map((it) => it.path));
+        return;
+      }
+
       const nextItems = items.map((it) =>
         dragSet.has(it.id) ? { ...it, parentId: targetGroupId } : it
       );
@@ -1461,13 +1737,18 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
             visibleNodes.map((node) => {
               const isGroup = node.kind === 'group';
               const isExpanded = isGroup && (qaSearchQuery.trim().length > 0 || expandedGroupIds.has(node.id));
-              const isMultiSelected = !isGroup && selectedItemIds.has(node.id);
+              const isMultiSelected = isGroup
+                ? selectedGroupIds.has(node.id)
+                : selectedItemIds.has(node.id);
               const isCurrentPath = !isGroup && node.path === selectedPath;
               const isActiveGrp = isGroup && activeGroupId === node.id;
               const isFocusedNode = focusedNodeId === node.id;
               const isCut =
                 !isGroup && qaClipboard?.op === 'cut' && qaClipboard.itemIds.includes(node.id);
-              const isDragOver = isGroup && dragOverGroupId === node.id;
+              const reorderPosForNode =
+                dragReorderTarget?.targetId === node.id ? dragReorderTarget.position : null;
+              const isDragOver =
+                (isGroup && dragOverGroupId === node.id) || reorderPosForNode === 'inside';
               const fileDropOp = !isGroup && dragOverFileTarget?.id === node.id ? dragOverFileTarget.op : null;
 
               return (
@@ -1478,9 +1759,10 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                     if (el) nodeElementsRef.current.set(node.id, el);
                     else nodeElementsRef.current.delete(node.id);
                   }}
-                  draggable={!isGroup && renamingNodeId !== node.id}
+                  draggable={renamingNodeId !== node.id}
                   onDragStart={(e) => {
-                    if (!isGroup && node.item) handleDragStart(e, node.item);
+                    if (isGroup && node.group) handleGroupDragStart(e, node.group);
+                    else if (!isGroup && node.item) handleDragStart(e, node.item);
                   }}
                   onDragOver={(e) => {
                     if (!isGroup && node.path && onMove && !isInternalQaDrag(e.dataTransfer)) {
@@ -1489,19 +1771,42 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                       const op: 'move' | 'copy' = (e.ctrlKey || e.metaKey) ? 'copy' : 'move';
                       e.dataTransfer.dropEffect = op;
                       setDragOverGroupId(null);
+                      setDragReorderTarget(null);
                       setDragOverFileTarget((prev) => (prev?.id === node.id && prev.op === op ? prev : { id: node.id, op }));
                       return;
                     }
                     if (isInternalQaDrag(e.dataTransfer)) {
                       e.preventDefault();
                       e.stopPropagation();
-                      const destGrp = isGroup ? node.id : node.parentId;
-                      setDragOverGroupId(destGrp ?? 'ROOT');
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+                      if (isInternalQaGroupDrag(e.dataTransfer)) {
+                        if (isGroup) {
+                          const pos: 'before' | 'after' | 'inside' =
+                            ratio < 0.3 ? 'before' : ratio > 0.7 ? 'after' : 'inside';
+                          setDragOverGroupId(null);
+                          setDragReorderTarget({ targetId: node.id, position: pos });
+                        } else {
+                          setDragReorderTarget(null);
+                          setDragOverGroupId(node.parentId ?? 'ROOT');
+                        }
+                      } else {
+                        // Dragging QA item(s)
+                        if (isGroup) {
+                          setDragReorderTarget(null);
+                          setDragOverGroupId(node.id);
+                        } else {
+                          const pos: 'before' | 'after' = ratio < 0.5 ? 'before' : 'after';
+                          setDragOverGroupId(null);
+                          setDragReorderTarget({ targetId: node.id, position: pos });
+                        }
+                      }
                     }
                   }}
                   onDragLeave={(e) => {
                     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
                       setDragOverFileTarget((prev) => (prev?.id === node.id ? null : prev));
+                      setDragReorderTarget((prev) => (prev?.targetId === node.id ? null : prev));
                     }
                   }}
                   onDrop={(e) => {
@@ -1509,8 +1814,32 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                       handleDropFilesOnFolder(e, node.path);
                       return;
                     }
-                    const destGrp = isGroup ? node.id : node.parentId;
-                    handleDropOnGroup(e, destGrp ?? null);
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+                    if (isInternalQaGroupDrag(e.dataTransfer)) {
+                      if (isGroup) {
+                        const pos: 'before' | 'after' | 'inside' =
+                          ratio < 0.3 ? 'before' : ratio > 0.7 ? 'after' : 'inside';
+                        handleDropOnGroup(e, node.id, {
+                          targetId: node.id,
+                          targetKind: 'group',
+                          position: pos,
+                        });
+                      } else {
+                        handleDropOnGroup(e, node.parentId ?? null);
+                      }
+                    } else {
+                      if (isGroup) {
+                        handleDropOnGroup(e, node.id);
+                      } else {
+                        const pos: 'before' | 'after' = ratio < 0.5 ? 'before' : 'after';
+                        handleDropOnGroup(e, node.parentId ?? null, {
+                          targetId: node.id,
+                          targetKind: 'item',
+                          position: pos,
+                        });
+                      }
+                    }
                   }}
                   onClick={(e) => handleNodeClick(e, node)}
                   onDoubleClick={(e) => {
@@ -1573,6 +1902,10 @@ export const QuickAccessTree: React.FC<QuickAccessTreeProps> = memo(({
                           : isMultiSelected
                             ? '1px solid rgba(56, 189, 248, 0.45)'
                             : '1px solid transparent',
+                    borderTop:
+                      reorderPosForNode === 'before' ? '2px solid #38bdf8' : undefined,
+                    borderBottom:
+                      reorderPosForNode === 'after' ? '2px solid #38bdf8' : undefined,
                     boxShadow: fileDropOp
                       ? (fileDropOp === 'copy'
                           ? 'inset 0 0 0 1px rgba(74, 222, 128, 0.35), 0 0 10px rgba(34, 197, 94, 0.28)'

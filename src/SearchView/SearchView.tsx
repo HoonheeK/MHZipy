@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import FileList from '../FileExplorer/FileList';
 import { SearchConfig, SearchPreset } from '../App';
 import MessageDialog from '../common/MessageDialog';
+import MftChangeMonitorModal, { SearchSnapshotItem } from './MftChangeMonitorModal';
 
 interface SearchViewProps {
   searchQuery: string;
@@ -34,6 +35,9 @@ interface SearchViewProps {
   useExcelViewer?: boolean;
   useZipViewer?: boolean;
   mftIndexEnabled?: boolean;
+  mftChangeMonitorEnabled?: boolean;
+  mftChangeMonitorMode?: 'search' | 'drive' | 'both';
+  mftChangeExcludePatterns?: string[];
   pdfExportPath?: string;
   onSearchChange?: (query: string) => void;
 }
@@ -161,11 +165,15 @@ const SearchView = memo(function SearchView({
   useExcelViewer,
   useZipViewer,
   mftIndexEnabled = true,
+  mftChangeMonitorEnabled = false,
+  mftChangeMonitorMode = 'both',
+  mftChangeExcludePatterns,
   pdfExportPath,
   onSearchChange
 }: SearchViewProps) {
   const { t } = useTranslation();
   const canUseMftIndex = mftIndexEnabled !== false;
+  const [changeMonitorOpen, setChangeMonitorOpen] = useState(false);
   const [results, setResults] = useState<FileData[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchStopped, setSearchStopped] = useState(false);
@@ -966,6 +974,30 @@ const SearchView = memo(function SearchView({
                   : (isIndexReady
                     ? `🔄 ${t('search.refreshIndex', { defaultValue: 'Refresh Index' })}`
                     : `🚀 ${t('search.buildIndex', { defaultValue: 'Build Index' })}`)}
+              </button>
+            )}
+
+            {mftChangeMonitorEnabled && (
+              <button
+                type="button"
+                onClick={() => setChangeMonitorOpen(true)}
+                title="MFT Change Monitor (Save Snapshot & Compare Changes)"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '5px 11px',
+                  cursor: 'pointer',
+                  backgroundColor: 'rgba(14, 165, 233, 0.16)',
+                  color: '#38bdf8',
+                  border: '1px solid rgba(56, 189, 248, 0.42)',
+                  borderRadius: '7px',
+                  fontSize: '0.82em',
+                  fontWeight: '600',
+                  transition: 'all 0.15s'
+                }}
+              >
+                📊 Change Monitor
               </button>
             )}
 
@@ -1866,6 +1898,30 @@ const SearchView = memo(function SearchView({
             </div>
           </div>
         </div>
+      )}
+
+      {mftChangeMonitorEnabled && (
+        <MftChangeMonitorModal
+          isOpen={changeMonitorOpen}
+          onClose={() => setChangeMonitorOpen(false)}
+          mode={mftChangeMonitorMode}
+          excludePatterns={mftChangeExcludePatterns}
+          mftIndexEnabled={canUseMftIndex}
+          currentSearchQuery={submittedQuery || searchQuery}
+          currentSearchFolders={Array.from(directorySearchPaths)}
+          currentSearchItems={results.map((r): SearchSnapshotItem => ({
+            path: r.path,
+            isDir: Boolean(r.isDirectory),
+            size: Number(r.size || 0),
+            modified: r.mtime ? r.mtime.getTime() : 0,
+          }))}
+          onNavigateToFolder={(folder) => {
+            setChangeMonitorOpen(false);
+            if (onOpenInExplorer) {
+              onOpenInExplorer(folder, true);
+            }
+          }}
+        />
       )}
     </div>
   );

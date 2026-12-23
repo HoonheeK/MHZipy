@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.1.8",
+    "date": "2026-12-23",
+    "notes": {
+      "ko": [
+        "Audio Player 기능 추가"
+      ],
+      "en": [
+        "Add Audio Player function"
+      ],
+      "ja": [
+        "Audio Player機能の追加"
+      ]
+    }
+  },
+  {
     "version": "1.1.7",
     "date": "2026-12-21",
     "notes": {

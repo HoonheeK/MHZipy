@@ -57,8 +57,8 @@ export interface FileExplorerRef {
 }
 
 interface FileExplorerProps {
-  config: { defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; useMarkdownEditor?: boolean; useExcelViewer?: boolean; useZipViewer?: boolean; searchEnabled?: boolean; mftIndexEnabled?: boolean; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] };
-  onSaveConfig: (updates: Partial<{ defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; useMarkdownEditor?: boolean; useExcelViewer?: boolean; useZipViewer?: boolean; searchEnabled?: boolean; mftIndexEnabled?: boolean; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] }>) => void;
+  config: { defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; useMarkdownEditor?: boolean; useExcelViewer?: boolean; useZipViewer?: boolean; searchEnabled?: boolean; mftIndexEnabled?: boolean; mftChangeMonitorEnabled?: boolean; mftChangeMonitorMode?: 'search' | 'drive' | 'both'; mftChangeExcludePatterns?: string[]; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] };
+  onSaveConfig: (updates: Partial<{ defaultPath: string; quickAccess: string[]; sidebarWidth?: number; expandedPaths?: string[]; quickAccessHeight?: number; view?: 'folder' | 'search'; editableFolders?: string[]; readonlyFolders?: string[]; search?: SearchConfig; columnSettings?: { key: string; visible: boolean }[]; usePdfWorker?: boolean; useImageViewer?: boolean; useVideoPlayer?: boolean; useMarkdownEditor?: boolean; useExcelViewer?: boolean; useZipViewer?: boolean; searchEnabled?: boolean; mftIndexEnabled?: boolean; mftChangeMonitorEnabled?: boolean; mftChangeMonitorMode?: 'search' | 'drive' | 'both'; mftChangeExcludePatterns?: string[]; recentOpenedFolders?: string[]; pdfExportPath?: string; webFolders?: WebFolderItem[] }>) => void;
   currentView: 'folder' | 'search';
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
@@ -1449,6 +1449,9 @@ const FileExplorer = forwardRef<FileExplorerRef, FileExplorerProps>(function Fil
         useExcelViewer={config.useExcelViewer}
         useZipViewer={config.useZipViewer}
         mftIndexEnabled={isMftIndexEnabled}
+        mftChangeMonitorEnabled={config.mftChangeMonitorEnabled === true}
+        mftChangeMonitorMode={config.mftChangeMonitorMode || 'both'}
+        mftChangeExcludePatterns={config.mftChangeExcludePatterns}
         recentOpenedFolders={config.recentOpenedFolders}
         pdfExportPath={pdfExportPath}
       />

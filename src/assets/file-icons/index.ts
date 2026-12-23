@@ -77,6 +77,8 @@ const EXT_TO_KIND: Record<string, MhzipyFileIconKind> = {
   ogg: 'audio',
   aac: 'audio',
   wma: 'audio',
+  opus: 'audio',
+  weba: 'audio',
   // Archive
   zip: 'zip',
   // PowerShell
