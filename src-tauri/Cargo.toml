@@ -1,6 +1,6 @@
 [package]
 name = "mhfiles"
-version = "1.1.6"
+version = "1.1.7"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -43,6 +43,7 @@ windows = { version = "0.52", features = [
     "Win32_Security", 
     "Win32_System_IO"] }
 dashmap = { version = "5.5", features = ["rayon"] } # 멀티스레드 환경에서 안전한 Map
+memchr = "2"
 rayon = "1.8"   # 병렬 처리용
 trash = "3.3"
 sysinfo = "0.30"

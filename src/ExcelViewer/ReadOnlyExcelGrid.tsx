@@ -61,6 +61,7 @@ export interface CellSelectionRange {
 
 export interface ReadOnlyExcelGridProps {
   rows: string[][];
+  totalRowsOverride?: number;
   totalCols: number;
   rowOffset: number;
   colOffset: number;
@@ -69,6 +70,13 @@ export interface ReadOnlyExcelGridProps {
   styleRows: number[][];
   colWidths: number[];
   rowHeights: number[];
+  rowHeightsSparse?: Record<number, number>;
+  defaultRowHeight?: number;
+  getRow?: (rowIndex: number) => string[] | undefined;
+  getStyleRow?: (rowIndex: number) => number[] | undefined;
+  getFormula?: (rowIndex: number, colIndex: number) => string | undefined;
+  onVisibleRowRangeChange?: (startRow: number, endRow: number) => void;
+  streamingTick?: number;
   isDarkTheme: boolean;
   isNowrap: boolean;
   fontScale: number;
@@ -312,6 +320,7 @@ const GridCellItem = memo(function GridCellItem({
 
 export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   rows,
+  totalRowsOverride,
   totalCols,
   rowOffset,
   colOffset,
@@ -320,6 +329,13 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   styleRows,
   colWidths,
   rowHeights,
+  rowHeightsSparse,
+  defaultRowHeight,
+  getRow,
+  getStyleRow,
+  getFormula,
+  onVisibleRowRangeChange,
+  streamingTick,
   isDarkTheme,
   isNowrap,
   fontScale,
@@ -342,8 +358,40 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   const [extraRanges, setExtraRanges] = useState<CellSelectionRange[]>([]);
   const isDraggingRef = useRef(false);
 
-  const rowCount = Math.max(1, rows.length);
+  // Floating scrollbar row-number HUD
+  const [scrollHud, setScrollHud] = useState<{ visible: boolean; ratio: number }>({
+    visible: false,
+    ratio: 0,
+  });
+  const scrollHudTimerRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef<number>(0);
+
+  // Ctrl+G Go to Row / Cell floating bar
+  const [goToOpen, setGoToOpen] = useState<boolean>(false);
+  const [goToValue, setGoToValue] = useState<string>('');
+  const goToInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollHudTimerRef.current !== null) {
+        window.clearTimeout(scrollHudTimerRef.current);
+      }
+    };
+  }, []);
+
+  const rowCount = Math.max(1, totalRowsOverride ?? rows.length);
   const colCount = Math.max(1, totalCols);
+  const fallbackRowH = defaultRowHeight ?? Math.max(16, Math.round(24 * fontScale));
+  const getRowH = useCallback(
+    (r: number) => {
+      if (rowHeightsSparse) {
+        const h = rowHeightsSparse[r];
+        return h && h > 0 ? Math.round(h * fontScale) : fallbackRowH;
+      }
+      return rowHeights[r] || fallbackRowH;
+    },
+    [rowHeightsSparse, rowHeights, fontScale, fallbackRowH]
+  );
 
   // Prefix sums for O(1) cell coordinates & merged cell dimensions
   const colOffsets = useMemo(() => {
@@ -357,10 +405,10 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   const rowOffsets = useMemo(() => {
     const arr = new Float64Array(rowCount + 1);
     for (let r = 0; r < rowCount; r++) {
-      arr[r + 1] = arr[r] + (rowHeights[r] || 24);
+      arr[r + 1] = arr[r] + getRowH(r);
     }
     return arr;
-  }, [rowCount, rowHeights]);
+  }, [rowCount, getRowH]);
 
   const totalGridWidth = colOffsets[colCount];
   const totalGridHeight = rowOffsets[rowCount];
@@ -520,7 +568,7 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (i) => rowHeights[i] || 24,
+    estimateSize: getRowH,
     overscan: 8,
   });
 
@@ -536,7 +584,25 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   useEffect(() => {
     rowVirtualizer.measure();
     colVirtualizer.measure();
-  }, [rowHeights, colWidths, rowVirtualizer, colVirtualizer]);
+  }, [getRowH, colWidths, rowVirtualizer, colVirtualizer]);
+
+  // Global Ctrl+G shortcut to open Go to Row / Cell bar
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        const curRow = (focusCell?.row ?? 0) + 1 + rowOffset;
+        setGoToValue(String(curRow));
+        setGoToOpen(true);
+        window.setTimeout(() => {
+          goToInputRef.current?.focus();
+          goToInputRef.current?.select();
+        }, 20);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [focusCell, rowOffset]);
 
   // Scroll to active search match when it changes
   useEffect(() => {
@@ -623,7 +689,7 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
           rowsToCopy,
           colsToCopy,
           merges,
-          (r, c) => rows[r]?.[c] ?? ''
+          (r, c) => (getRow ? getRow(r) : rows[r])?.[c] ?? ''
         );
         try {
           if (navigator.clipboard && 'write' in navigator.clipboard && typeof ClipboardItem !== 'undefined') {
@@ -682,6 +748,63 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   const visColStart = virtualCols.length > 0 ? virtualCols[0].index : 0;
   const visColEnd = virtualCols.length > 0 ? virtualCols[virtualCols.length - 1].index : 0;
 
+  // Notify parent of visible row range for Rust streaming page fetches
+  useEffect(() => {
+    onVisibleRowRangeChange?.(visRowStart, visRowEnd);
+  }, [visRowStart, visRowEnd, onVisibleRowRangeChange, streamingTick]);
+
+  const handleGridScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (Math.abs(el.scrollTop - lastScrollTopRef.current) >= 1) {
+      lastScrollTopRef.current = el.scrollTop;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, el.scrollTop / maxScroll)) : 0;
+      setScrollHud({ visible: true, ratio });
+      if (scrollHudTimerRef.current !== null) {
+        window.clearTimeout(scrollHudTimerRef.current);
+      }
+      scrollHudTimerRef.current = window.setTimeout(() => {
+        setScrollHud((prev) => ({ ...prev, visible: false }));
+        scrollHudTimerRef.current = null;
+      }, 900);
+    }
+  }, []);
+
+  const handleGoToSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const raw = goToValue.trim().toUpperCase();
+      if (!raw) {
+        setGoToOpen(false);
+        return;
+      }
+      // Supports "C150000" or plain "150000"
+      const m = raw.match(/^([A-Z]+)?(\d+)$/);
+      if (m) {
+        let targetCol = focusCell?.col ?? 0;
+        if (m[1]) {
+          let colNum = 0;
+          for (let i = 0; i < m[1].length; i++) {
+            colNum = colNum * 26 + (m[1].charCodeAt(i) - 64);
+          }
+          targetCol = Math.max(0, Math.min(colCount - 1, colNum - 1 - colOffset));
+        }
+        const parsedRow = parseInt(m[2], 10);
+        if (!Number.isNaN(parsedRow) && parsedRow >= 1) {
+          const targetRow = Math.max(0, Math.min(rowCount - 1, parsedRow - 1 - rowOffset));
+          rowVirtualizer.scrollToIndex(targetRow, { align: 'center' });
+          colVirtualizer.scrollToIndex(targetCol, { align: 'center' });
+          setExtraRanges([]);
+          setAnchor({ row: targetRow, col: targetCol });
+          setFocusCell({ row: targetRow, col: targetCol });
+          onSelectCell?.({ row: targetRow, col: targetCol });
+        }
+      }
+      setGoToOpen(false);
+    },
+    [goToValue, focusCell, colCount, colOffset, rowCount, rowOffset, rowVirtualizer, colVirtualizer, onSelectCell]
+  );
+
   // Include any merged cell whose anchor is above/left of viewport but whose span intersects viewport
   const extraVisibleMerges = useMemo(() => {
     const extras: MergeInfo[] = [];
@@ -712,9 +835,11 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
     const width = colOffsets[c + colspan] - left;
     const height = rowOffsets[r + rowspan] - top;
 
-    const styleIdx = styleRows[r]?.[c] ?? 0;
+    const rowArr = getRow ? getRow(r) : rows[r];
+    const styleArr = getStyleRow ? getStyleRow(r) : styleRows[r];
+    const styleIdx = styleArr?.[c] ?? 0;
     const baseStyle = stylePalette[styleIdx] || stylePalette[0];
-    const text = rows[r]?.[c] ?? '';
+    const text = rowArr?.[c] ?? '';
 
     const isSelected = allRanges.some(
       (rng) =>
@@ -739,7 +864,7 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
     if (text.length > 0 && !merge && !hasAutoFilterBtn && baseStyle.whiteSpace === 'nowrap') {
       const isCellEmpty = (colIdx: number) => {
         if (colIdx < 0 || colIdx >= colCount) return false;
-        const v = rows[r]?.[colIdx];
+        const v = rowArr?.[colIdx];
         if (v && v.length > 0) return false;
         const k = `${r},${colIdx}`;
         if (coveredSet.has(k) || mergeMap.has(k)) return false;
@@ -777,7 +902,7 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
       }
     }
 
-    const cellFormula = formulas?.[`${r},${c}`];
+    const cellFormula = getFormula ? getFormula(r, c) : formulas?.[`${r},${c}`];
 
     return (
       <GridCellItem
@@ -809,11 +934,13 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
   };
 
   return (
+    <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
     <div
       ref={scrollRef}
       className="ro-excel-scroll"
       tabIndex={0}
       onKeyDown={handleKeyDown}
+      onScroll={handleGridScroll}
     >
       <div
         style={{
@@ -1209,6 +1336,54 @@ export const ReadOnlyExcelGrid: React.FC<ReadOnlyExcelGridProps> = ({
           })}
         </div>
       </div>
+
+      {/* Floating Scrollbar Row-Number Indicator HUD */}
+      <div
+        className={`ro-excel-scroll-hud ${scrollHud.visible ? 'visible' : ''}`}
+        style={{
+          top: `calc(${COL_HEADER_HEIGHT + 8}px + ${scrollHud.ratio} * (100% - ${COL_HEADER_HEIGHT + 44}px))`,
+        }}
+      >
+        <span className="ro-excel-scroll-hud-label">Row</span>
+        <strong className="ro-excel-scroll-hud-num">
+          {(visRowStart + 1 + rowOffset).toLocaleString()}
+        </strong>
+        <span className="ro-excel-scroll-hud-sep">/</span>
+        <span className="ro-excel-scroll-hud-total">
+          {(rowCount + rowOffset).toLocaleString()}
+        </span>
+        <span className="ro-excel-scroll-hud-pct">
+          {Math.round(scrollHud.ratio * 100)}%
+        </span>
+      </div>
+
+      {/* Ctrl+G Go to Row / Cell Bar */}
+      {goToOpen && (
+        <form className="ro-excel-goto-bar" onSubmit={handleGoToSubmit}>
+          <span>Go to (e.g. 150000 or C500):</span>
+          <input
+            ref={goToInputRef}
+            type="text"
+            value={goToValue}
+            onChange={(e) => setGoToValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setGoToOpen(false);
+            }}
+            className="ro-excel-goto-input"
+          />
+          <button type="submit" className="ro-excel-goto-submit">
+            Jump
+          </button>
+          <button
+            type="button"
+            className="ro-excel-goto-cancel"
+            onClick={() => setGoToOpen(false)}
+          >
+            ×
+          </button>
+        </form>
+      )}
+    </div>
     </div>
   );
 };

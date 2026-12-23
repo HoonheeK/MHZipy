@@ -68,6 +68,18 @@ import LinkDialog from './LinkDialog';
 import LinkMenu from './LinkMenu';
 import { navigateToLink, slugifyHeading } from './linkUtils';
 import { MHZIPY_FILE_ICONS } from '../assets/file-icons';
+import {
+  LargeTextEditor,
+  LargeTextEditorHandle,
+  LargeTextMeta,
+  LargeSearchMatch,
+  LargeSearchResult,
+  LargeReplaceAllResult,
+  formatByteSize,
+} from './LargeTextEditor';
+
+// Files >= 2 MB automatically open in the Rust-backed virtualized streaming editor
+const LARGE_FILE_THRESHOLD_BYTES = 2 * 1024 * 1024;
 
 const parseEscapeSequences = (str: string): string => {
   return str.replace(/\\([nt\\])/g, (_m, ch) => {
@@ -262,6 +274,16 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const [filePath, setFilePath] = useState<string>(initialFilePath || '');
   const [content, setContent] = useState<string>('');
   const [savedContent, setSavedContent] = useState<string>('');
+  const [largeMeta, setLargeMeta] = useState<LargeTextMeta | null>(null);
+  const largeMetaRef = useRef<LargeTextMeta | null>(null);
+  largeMetaRef.current = largeMeta;
+  const largeEditorRef = useRef<LargeTextEditorHandle | null>(null);
+  const [largeVisiblePreviewText, setLargeVisiblePreviewText] = useState<string>('');
+  const [largeSearchMatches, setLargeSearchMatches] = useState<LargeSearchMatch[]>([]);
+  const [largeSearchTotal, setLargeSearchTotal] = useState<number>(0);
+  const [largeSearchTruncated, setLargeSearchTruncated] = useState<boolean>(false);
+  const [largeSearchTrigger, setLargeSearchTrigger] = useState<number>(0);
+  const isLargeFile = largeMeta !== null;
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveNotification, setSaveNotification] = useState<string | null>(null);
@@ -300,6 +322,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const [isResizing, setIsResizing] = useState<boolean>(false);
   const [showConfirmClose, setShowConfirmClose] = useState<boolean>(false);
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const [sourceScrollHud, setSourceScrollHud] = useState<{
+    visible: boolean;
+    line: number;
+    total: number;
+    ratio: number;
+  }>({ visible: false, line: 1, total: 1, ratio: 0 });
+  const sourceScrollHudTimerRef = useRef<number | null>(null);
+  const lastSourceScrollTopRef = useRef<number>(0);
 
   // Header filename context menu, multi-file combobox, split menu & inline renaming
   const [fileContextMenu, setFileContextMenu] = useState<{
@@ -531,6 +561,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     try {
       const oldPath = filePath;
       await rename(filePath, newFilePath);
+      if (largeMetaRef.current) {
+        await invoke('large_text_update_path', {
+          sessionId: largeMetaRef.current.session_id,
+          newPath: newFilePath,
+        }).catch(() => {});
+        setLargeMeta((prev) => (prev ? { ...prev, path: newFilePath } : prev));
+      }
       logActivity('RENAME_FILE', `from="${oldPath}" -> to="${newFilePath}"`);
       setFilePath(newFilePath);
       if (onFileRenamed) {
@@ -554,16 +591,39 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   }, [isRenamingHeader, renameInputVal, fileName, filePath]);
 
   const isDirty = useMemo(() => {
+    if (isLargeFile) return Boolean(largeMeta?.is_dirty);
     return content !== savedContent;
-  }, [content, savedContent]);
+  }, [isLargeFile, largeMeta?.is_dirty, content, savedContent]);
+
+  // Close active Rust large-text session on unmount
+  useEffect(() => {
+    return () => {
+      if (largeMetaRef.current) {
+        void invoke('large_text_close', { sessionId: largeMetaRef.current.session_id }).catch(() => {});
+      }
+    };
+  }, []);
 
   // Load File Content on Mount
   useEffect(() => {
+    let cancelled = false;
     let targetPath = initialFilePath;
     if (!targetPath) {
       const params = new URLSearchParams(window.location.search);
       targetPath = params.get('filePath') || '';
     }
+
+    // Release any previous large-file session before loading a new file
+    if (largeMetaRef.current) {
+      const prevSessionId = largeMetaRef.current.session_id;
+      setLargeMeta(null);
+      largeMetaRef.current = null;
+      void invoke('large_text_close', { sessionId: prevSessionId }).catch(() => {});
+    }
+    setLargeSearchMatches([]);
+    setLargeSearchTotal(0);
+    setLargeSearchTruncated(false);
+    setLargeVisiblePreviewText('');
 
     if (targetPath) {
       setFilePath(targetPath);
@@ -572,8 +632,43 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       }
       setIsLoading(true);
 
-      invoke<{ content: string; encoding: string }>('read_text_file_content', { path: targetPath, encoding: null })
-        .then((res) => {
+      (async () => {
+        try {
+          let fileSize = 0;
+          try {
+            fileSize = await invoke<number>('get_text_file_size', { path: targetPath });
+          } catch {
+            fileSize = 0;
+          }
+
+          if (cancelled) return;
+
+          if (fileSize >= LARGE_FILE_THRESHOLD_BYTES) {
+            const meta = await invoke<LargeTextMeta>('large_text_open', {
+              path: targetPath,
+              encoding: null,
+            });
+            if (cancelled) {
+              void invoke('large_text_close', { sessionId: meta.session_id }).catch(() => {});
+              return;
+            }
+            setLargeMeta(meta);
+            setCurrentEncoding(meta.encoding || 'UTF-8');
+            setViewMode('edit');
+            setContent('');
+            setSavedContent('');
+            blocksRef.current = [];
+            setBlocks([]);
+            setCursorPos({ line: 1, col: 1 });
+            return;
+          }
+
+          const res = await invoke<{ content: string; encoding: string }>('read_text_file_content', {
+            path: targetPath,
+            encoding: null,
+          });
+          if (cancelled) return;
+
           setContent(res.content);
           setSavedContent(res.content);
           setCurrentEncoding(res.encoding || 'UTF-8');
@@ -586,8 +681,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           historyIndexRef.current = 0;
           setHistory([initialSnapshot]);
           setHistoryIndex(0);
-        })
-        .catch((err) => {
+        } catch (err) {
+          if (cancelled) return;
           console.error('Failed to read text file:', err);
           const errorMsg = `// Failed to open file: ${String(err)}`;
           setContent(errorMsg);
@@ -600,10 +695,12 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           historyIndexRef.current = 0;
           setHistory([errSnapshot]);
           setHistoryIndex(0);
-        })
-        .finally(() => {
-          setIsLoading(false);
-        });
+        } finally {
+          if (!cancelled) {
+            setIsLoading(false);
+          }
+        }
+      })();
     } else {
       const defaultText = `# Welcome\n\nStart typing markdown or text here.`;
       const initialBlocks = parseMarkdownToBlocks(defaultText);
@@ -618,6 +715,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       setHistoryIndex(0);
       setIsLoading(false);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [initialFilePath]);
 
   // Sync Maximize state
@@ -856,6 +957,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
   // Switch to WYSIWYG Mode (for Markdown files use standard parseMarkdownToBlocks; for Plain Text use reverse ingestion rules)
   const handleSwitchToWysiwyg = useCallback((forceReviewModal = false) => {
+    if (isLargeFile) {
+      setSaveNotification('Large file uses Rust Virtual Mode (WYSIWYG disabled for speed)');
+      setTimeout(() => setSaveNotification(null), 2800);
+      return;
+    }
     const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
     if (forceReviewModal || (isTextFile && shouldShowIngestionModal())) {
       setIngestionModalOpen(true);
@@ -995,6 +1101,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
   // Undo / Redo
   const handleUndo = useCallback(() => {
+    if (isLargeFile) {
+      void largeEditorRef.current?.undo();
+      return;
+    }
     if (textDebounceTimerRef.current) {
       clearTimeout(textDebounceTimerRef.current);
       textDebounceTimerRef.current = null;
@@ -1014,9 +1124,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       setBlocks(clonedBlocks);
       scrollToChangedPart(prevTarget, target);
     }
-  }, [scrollToChangedPart]);
+  }, [isLargeFile, scrollToChangedPart]);
 
   const handleRedo = useCallback(() => {
+    if (isLargeFile) {
+      void largeEditorRef.current?.redo();
+      return;
+    }
     if (textDebounceTimerRef.current) {
       clearTimeout(textDebounceTimerRef.current);
       textDebounceTimerRef.current = null;
@@ -1036,13 +1150,30 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       setBlocks(clonedBlocks);
       scrollToChangedPart(prevTarget, target);
     }
-  }, [scrollToChangedPart]);
+  }, [isLargeFile, scrollToChangedPart]);
 
   // Save File
   const handleSave = useCallback(async () => {
     if (!filePath) return;
     setIsSaving(true);
     try {
+      if (isLargeFile && largeMetaRef.current) {
+        await largeEditorRef.current?.flushPendingEdit();
+        const savedMeta = await invoke<LargeTextMeta>('large_text_save', {
+          sessionId: largeMetaRef.current.session_id,
+          encoding: currentEncoding,
+        });
+        setLargeMeta(savedMeta);
+        largeEditorRef.current?.invalidateCache();
+        setSaveNotification(`Saved (${savedMeta.open_ms}ms)`);
+        setTimeout(() => setSaveNotification(null), 2500);
+        try {
+          await emit('mhz-refresh-files', { path: filePath });
+        } catch (emitErr) {
+          console.warn('Failed to emit mhz-refresh-files event:', emitErr);
+        }
+        return;
+      }
       const textToSave = viewMode === 'wysiwyg'
         ? (isTextFile ? convertBlocksToPlainText(blocks, textRules) : serializeBlocksToMarkdown(blocks))
         : content;
@@ -1062,13 +1193,26 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     } finally {
       setIsSaving(false);
     }
-  }, [filePath, content, viewMode, blocks, currentEncoding, isTextFile, textRules]);
+  }, [filePath, isLargeFile, content, viewMode, blocks, currentEncoding, isTextFile, textRules]);
 
   // Reopen file with a specific encoding
   const handleReopenWithEncoding = async (encName: string) => {
     if (!filePath) return;
     setIsLoading(true);
     try {
+      if (isLargeFile && largeMetaRef.current) {
+        const prevId = largeMetaRef.current.session_id;
+        void invoke('large_text_close', { sessionId: prevId }).catch(() => {});
+        const reopenedMeta = await invoke<LargeTextMeta>('large_text_open', {
+          path: filePath,
+          encoding: encName,
+        });
+        setLargeMeta(reopenedMeta);
+        setCurrentEncoding(reopenedMeta.encoding || encName);
+        setSaveNotification(`Reopened with ${reopenedMeta.encoding || encName} (${reopenedMeta.open_ms}ms)`);
+        setTimeout(() => setSaveNotification(null), 2500);
+        return;
+      }
       const res = await invoke<{ content: string; encoding: string }>('read_text_file_content', {
         path: filePath,
         encoding: encName,
@@ -1101,6 +1245,22 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     if (!filePath) return;
     setIsSaving(true);
     try {
+      if (isLargeFile && largeMetaRef.current) {
+        await largeEditorRef.current?.flushPendingEdit();
+        const savedMeta = await invoke<LargeTextMeta>('large_text_save', {
+          sessionId: largeMetaRef.current.session_id,
+          encoding: encName,
+        });
+        setLargeMeta(savedMeta);
+        setCurrentEncoding(savedMeta.encoding || encName);
+        largeEditorRef.current?.invalidateCache();
+        setSaveNotification(`Saved with ${savedMeta.encoding || encName}`);
+        setTimeout(() => setSaveNotification(null), 2500);
+        try {
+          await emit('mhz-refresh-files', { path: filePath });
+        } catch { }
+        return;
+      }
       const textToSave = viewMode === 'wysiwyg'
         ? (isTextFile ? convertBlocksToPlainText(blocks, textRules) : serializeBlocksToMarkdown(blocks))
         : content;
@@ -1819,10 +1979,28 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     });
   };
 
-  // Synchronize Line Number scroll
+  // Synchronize Line Number scroll + show floating scrollbar line indicator
   const handleScroll = () => {
-    if (textareaRef.current && lineNumbersRef.current) {
-      lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (lineNumbersRef.current) {
+      lineNumbersRef.current.scrollTop = ta.scrollTop;
+    }
+    if (Math.abs(ta.scrollTop - lastSourceScrollTopRef.current) >= 1) {
+      lastSourceScrollTopRef.current = ta.scrollTop;
+      const lineHeight = Math.max(16, fontSize * 1.6);
+      const total = Math.max(1, stats.lines);
+      const maxScroll = Math.max(0, ta.scrollHeight - ta.clientHeight);
+      const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, ta.scrollTop / maxScroll)) : 0;
+      const topLine = Math.min(total, Math.max(1, Math.floor(ta.scrollTop / lineHeight) + 1));
+      setSourceScrollHud({ visible: true, line: topLine, total, ratio });
+      if (sourceScrollHudTimerRef.current !== null) {
+        window.clearTimeout(sourceScrollHudTimerRef.current);
+      }
+      sourceScrollHudTimerRef.current = window.setTimeout(() => {
+        setSourceScrollHud((prev) => ({ ...prev, visible: false }));
+        sourceScrollHudTimerRef.current = null;
+      }, 900);
     }
   };
 
@@ -1930,21 +2108,67 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     if (viewMode !== 'split' && viewMode !== 'preview') {
       return '';
     }
-    if (!content.trim()) {
+    const sourceText = isLargeFile ? largeVisiblePreviewText : content;
+    if (!sourceText.trim()) {
       return '';
     }
     try {
       const currentDir = filePath ? filePath.replace(/[/\\][^/\\]+$/, '') : '';
-      return renderMarkdown(content, currentDir);
+      return renderMarkdown(sourceText, currentDir);
     } catch (e) {
       return `<p style="color: #ef4444;">Rendering Error: ${String(e)}</p>`;
     }
-  }, [content, viewMode, filePath]);
+  }, [isLargeFile, largeVisiblePreviewText, content, viewMode, filePath]);
 
   // --- Search & Replace Match Computation ---
   const activeSearchQuery = showSearchBar ? searchQuery : '';
 
+  // Rust streaming search for Large File Mode (debounced)
+  useEffect(() => {
+    if (!isLargeFile || !largeMeta) {
+      setLargeSearchMatches([]);
+      setLargeSearchTotal(0);
+      setLargeSearchTruncated(false);
+      return;
+    }
+    if (!activeSearchQuery) {
+      setLargeSearchMatches([]);
+      setLargeSearchTotal(0);
+      setLargeSearchTruncated(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        await largeEditorRef.current?.flushPendingEdit();
+        const res = await invoke<LargeSearchResult>('large_text_search', {
+          sessionId: largeMeta.session_id,
+          query: activeSearchQuery,
+          caseSensitive: searchCaseSensitive,
+          maxMatches: 20000,
+        });
+        if (cancelled) return;
+        setLargeSearchMatches(res.matches);
+        setLargeSearchTotal(res.total_found);
+        setLargeSearchTruncated(res.truncated);
+      } catch (err) {
+        if (!cancelled) console.error('large_text_search failed:', err);
+      }
+    }, 220);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isLargeFile, largeMeta?.session_id, activeSearchQuery, searchCaseSensitive, largeSearchTrigger]);
+
   const { totalSearchMatches, sourceMatches } = useMemo(() => {
+    if (isLargeFile) {
+      return {
+        totalSearchMatches: largeSearchMatches.length,
+        sourceMatches: [] as { start: number; end: number }[],
+      };
+    }
     if (!activeSearchQuery) {
       return { totalSearchMatches: 0, sourceMatches: [] as { start: number; end: number }[] };
     }
@@ -1986,7 +2210,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       if (m[0].length === 0) regex.lastIndex++;
     }
     return { totalSearchMatches: list.length, sourceMatches: list };
-  }, [activeSearchQuery, searchCaseSensitive, viewMode, blocks, content, renderedFullHtml]);
+  }, [isLargeFile, largeSearchMatches.length, activeSearchQuery, searchCaseSensitive, viewMode, blocks, content, renderedFullHtml]);
 
   const safeMatchIndex =
     totalSearchMatches > 0 ? ((currentMatchIndex % totalSearchMatches) + totalSearchMatches) % totalSearchMatches : 0;
@@ -2019,6 +2243,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
   useEffect(() => {
     if (!activeSearchQuery || totalSearchMatches === 0) return;
+    if (isLargeFile) {
+      const m = largeSearchMatches[safeMatchIndex];
+      if (m) {
+        largeEditorRef.current?.scrollToLine(m.line);
+      }
+      return;
+    }
     if (viewMode === 'edit' || viewMode === 'split') {
       scrollToSourceMatch(safeMatchIndex, false);
     }
@@ -2031,7 +2262,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       }, 20);
       return () => window.clearTimeout(timer);
     }
-  }, [activeSearchQuery, safeMatchIndex, totalSearchMatches, viewMode, scrollToSourceMatch]);
+  }, [isLargeFile, largeSearchMatches, activeSearchQuery, safeMatchIndex, totalSearchMatches, viewMode, scrollToSourceMatch]);
 
   const handleSearchNext = useCallback(() => {
     if (totalSearchMatches === 0) return;
@@ -2046,6 +2277,52 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const handleReplaceCurrent = useCallback(() => {
     if (!activeSearchQuery || totalSearchMatches === 0) return;
     const parsedReplace = parseEscapeSequences(replaceText);
+
+    if (isLargeFile && largeMetaRef.current) {
+      const m = largeSearchMatches[safeMatchIndex];
+      if (!m) return;
+      const sessionId = largeMetaRef.current.session_id;
+      void (async () => {
+        try {
+          await largeEditorRef.current?.flushPendingEdit();
+          const lineRes = await invoke<{ lines: Array<{ text: string }> }>('large_text_get_lines', {
+            sessionId,
+            startLine: m.line,
+            count: 1,
+          });
+          const curText = lineRes.lines[0]?.text ?? '';
+          const updatedText = curText.slice(0, m.col) + parsedReplace + curText.slice(m.col + m.len);
+          const splitLines = updatedText.split('\n').map((s) => s.replace(/\r$/, ''));
+          const editRes = await invoke<{
+            total_lines: number;
+            is_dirty: boolean;
+            can_undo: boolean;
+            can_redo: boolean;
+          }>('large_text_replace_lines', {
+            sessionId,
+            startLine: m.line,
+            deleteCount: 1,
+            newLines: splitLines,
+          });
+          setLargeMeta((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  total_lines: editRes.total_lines,
+                  is_dirty: editRes.is_dirty,
+                  can_undo: editRes.can_undo,
+                  can_redo: editRes.can_redo,
+                }
+              : prev
+          );
+          largeEditorRef.current?.invalidateCache();
+          setLargeSearchTrigger((t) => t + 1);
+        } catch (err) {
+          console.error('Large file replace current failed:', err);
+        }
+      })();
+      return;
+    }
 
     if (viewMode === 'wysiwyg') {
       const escaped = activeSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2097,6 +2374,42 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   const handleReplaceAll = useCallback(() => {
     if (!activeSearchQuery || totalSearchMatches === 0) return;
     const parsedReplace = parseEscapeSequences(replaceText);
+
+    if (isLargeFile && largeMetaRef.current) {
+      const sessionId = largeMetaRef.current.session_id;
+      void (async () => {
+        try {
+          await largeEditorRef.current?.flushPendingEdit();
+          const res = await invoke<LargeReplaceAllResult>('large_text_replace_all', {
+            sessionId,
+            query: activeSearchQuery,
+            replacement: parsedReplace,
+            caseSensitive: searchCaseSensitive,
+          });
+          setLargeMeta((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  total_lines: res.total_lines,
+                  is_dirty: res.is_dirty,
+                  can_undo: res.can_undo,
+                  can_redo: res.can_redo,
+                }
+              : prev
+          );
+          largeEditorRef.current?.invalidateCache();
+          setLargeSearchTrigger((t) => t + 1);
+          setSaveNotification(
+            `Replaced ${res.replaced_count.toLocaleString()} occurrence(s) in ${res.elapsed_ms}ms`
+          );
+          window.setTimeout(() => setSaveNotification(null), 2500);
+        } catch (err) {
+          console.error('Large file replace all failed:', err);
+        }
+      })();
+      return;
+    }
+
     const escaped = activeSearchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const flags = searchCaseSensitive ? 'g' : 'gi';
 
@@ -2709,7 +3022,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
               type="button"
               className="mhz-md-titlebar-icon-btn"
               onClick={handleUndo}
-              disabled={historyIndex <= 0}
+              disabled={isLargeFile ? !largeMeta?.can_undo : historyIndex <= 0}
               title="Undo (Ctrl+Z)"
             >
               <Undo2 size={13} />
@@ -2718,7 +3031,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
               type="button"
               className="mhz-md-titlebar-icon-btn"
               onClick={handleRedo}
-              disabled={historyIndex >= history.length - 1}
+              disabled={isLargeFile ? !largeMeta?.can_redo : historyIndex >= history.length - 1}
               title="Redo (Ctrl+Y)"
             >
               <Redo2 size={13} />
@@ -3185,7 +3498,13 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
               )}
             </div>
             <span className="mhz-md-search-count">
-              {totalSearchMatches > 0 ? `${safeMatchIndex + 1}/${totalSearchMatches}` : '0/0'}
+              {totalSearchMatches > 0
+                ? `${(safeMatchIndex + 1).toLocaleString()}/${
+                    isLargeFile && largeSearchTruncated
+                      ? `${largeSearchTotal.toLocaleString()}+`
+                      : totalSearchMatches.toLocaleString()
+                  }`
+                : '0/0'}
             </span>
             <button
               type="button"
@@ -3356,6 +3675,25 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                 className="mhz-md-pane editor-pane"
                 style={{ width: viewMode === 'split' ? `${splitRatio}%` : '100%' }}
               >
+                {isLargeFile && largeMeta ? (
+                  <LargeTextEditor
+                    ref={largeEditorRef}
+                    meta={largeMeta}
+                    fontSize={fontSize}
+                    wordWrap={wordWrap}
+                    readOnly={isFullscreen}
+                    searchMatches={largeSearchMatches}
+                    activeMatchIndex={totalSearchMatches > 0 ? safeMatchIndex : -1}
+                    onMetaChange={(patch) =>
+                      setLargeMeta((prev) => (prev ? { ...prev, ...patch } : prev))
+                    }
+                    onCursorChange={setCursorPos}
+                    onVisibleTextChange={
+                      viewMode === 'split' ? setLargeVisiblePreviewText : undefined
+                    }
+                    onRequestSave={() => void handleSave()}
+                  />
+                ) : (
                 <div className="mhz-md-editor-container">
                   {/* Line Numbers */}
                   <div
@@ -3396,7 +3734,28 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                     spellCheck={false}
                     autoFocus
                   />
+
+                  {/* Floating Scrollbar Line-Number Indicator */}
+                  <div
+                    className={`mhz-scroll-line-hud ${sourceScrollHud.visible ? 'visible' : ''}`}
+                    style={{
+                      top: `calc(8px + ${sourceScrollHud.ratio} * (100% - 44px))`,
+                    }}
+                  >
+                    <span className="mhz-scroll-line-hud-label">Ln</span>
+                    <strong className="mhz-scroll-line-hud-num">
+                      {sourceScrollHud.line.toLocaleString()}
+                    </strong>
+                    <span className="mhz-scroll-line-hud-sep">/</span>
+                    <span className="mhz-scroll-line-hud-total">
+                      {sourceScrollHud.total.toLocaleString()}
+                    </span>
+                    <span className="mhz-scroll-line-hud-pct">
+                      {Math.round(sourceScrollHud.ratio * 100)}%
+                    </span>
+                  </div>
                 </div>
+                )}
               </div>
             )}
 
@@ -3458,14 +3817,22 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             Ln <strong>{cursorPos.line}</strong>, Col <strong>{cursorPos.col}</strong>
           </span>
           <span className="mhz-md-statusbar-item">
-            Lines: <strong>{stats.lines}</strong>
+            Lines: <strong>{isLargeFile && largeMeta ? largeMeta.total_lines.toLocaleString() : stats.lines}</strong>
           </span>
-          <span className="mhz-md-statusbar-item">
-            Words: <strong>{stats.words}</strong>
-          </span>
-          <span className="mhz-md-statusbar-item">
-            Characters: <strong>{stats.chars}</strong>
-          </span>
+          {isLargeFile && largeMeta ? (
+            <span className="mhz-md-statusbar-item">
+              Size: <strong>{formatByteSize(largeMeta.file_size)}</strong>
+            </span>
+          ) : (
+            <>
+              <span className="mhz-md-statusbar-item">
+                Words: <strong>{stats.words}</strong>
+              </span>
+              <span className="mhz-md-statusbar-item">
+                Characters: <strong>{stats.chars}</strong>
+              </span>
+            </>
+          )}
           {viewMode === 'wysiwyg' && (
             <span className="mhz-md-statusbar-item">
               Cells: <strong>{blocks.length}</strong>

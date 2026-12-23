@@ -23,8 +23,14 @@ mod native_dnd;
 mod onedrive_menu;
 mod marhhub_bridge;
 mod file_create;
+mod excel_fast_xlsx;
 mod excel_preview;
 mod activity_log;
+mod large_text_editor;
+use large_text_editor::{
+    LargeReplaceAllResult, LargeSearchResult, LargeTextEditResult, LargeTextLinesResponse,
+    LargeTextManager, LargeTextMeta,
+};
 
 #[derive(serde::Serialize)]
 struct ZipEntry {
@@ -460,6 +466,148 @@ fn save_text_file_content_sync(path: String, content: String, encoding: Option<S
     };
 
     fs::write(&path, &bytes_to_write).map_err(|e| format!("Failed to save file: {}", e))
+}
+
+#[tauri::command]
+async fn get_text_file_size(path: String) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::metadata(&path)
+            .map(|m| m.len())
+            .map_err(|e| format!("Failed to read file metadata: {}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_open(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    path: String,
+    encoding: Option<String>,
+) -> Result<LargeTextMeta, String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.open(path, encoding))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_get_lines(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+    start_line: usize,
+    count: usize,
+) -> Result<LargeTextLinesResponse, String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.get_lines(&session_id, start_line, count))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_replace_lines(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+    start_line: usize,
+    delete_count: usize,
+    new_lines: Vec<String>,
+) -> Result<LargeTextEditResult, String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        mgr.replace_lines(&session_id, start_line, delete_count, new_lines)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_undo(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+) -> Result<LargeTextEditResult, String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.undo(&session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_redo(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+) -> Result<LargeTextEditResult, String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.redo(&session_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_search(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+    query: String,
+    case_sensitive: bool,
+    max_matches: Option<usize>,
+) -> Result<LargeSearchResult, String> {
+    let mgr = Arc::clone(&manager);
+    let cap = max_matches.unwrap_or(20_000);
+    tauri::async_runtime::spawn_blocking(move || mgr.search(&session_id, &query, case_sensitive, cap))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_replace_all(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+    query: String,
+    replacement: String,
+    case_sensitive: bool,
+) -> Result<LargeReplaceAllResult, String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || {
+        mgr.replace_all(&session_id, &query, &replacement, case_sensitive)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn large_text_save(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+    encoding: Option<String>,
+) -> Result<LargeTextMeta, String> {
+    let mgr = Arc::clone(&manager);
+    let res = tauri::async_runtime::spawn_blocking(move || mgr.save(&session_id, encoding))
+        .await
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(meta) => activity_log::log_event("SAVE_FILE", true, &format!("path=\"{}\"", meta.path)),
+        Err(e) => activity_log::log_event("SAVE_FILE", false, &format!("error=\"{}\"", e)),
+    }
+    res
+}
+
+#[tauri::command]
+async fn large_text_update_path(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+    new_path: String,
+) -> Result<(), String> {
+    let mgr = Arc::clone(&manager);
+    tauri::async_runtime::spawn_blocking(move || mgr.update_path(&session_id, new_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn large_text_close(
+    manager: tauri::State<'_, Arc<LargeTextManager>>,
+    session_id: String,
+) {
+    manager.close(&session_id);
 }
 
 // 압축 명령어
@@ -7740,6 +7888,7 @@ pub fn run() {
             }
 
             app.manage(state);
+            app.manage(Arc::new(LargeTextManager::new()));
             Ok(())
         })
         .plugin(tauri_plugin_shell::init())
@@ -7858,6 +8007,17 @@ pub fn run() {
             is_window_fullscreen,
             read_text_file_content,
             save_text_file_content,
+            get_text_file_size,
+            large_text_open,
+            large_text_get_lines,
+            large_text_replace_lines,
+            large_text_undo,
+            large_text_redo,
+            large_text_search,
+            large_text_replace_all,
+            large_text_save,
+            large_text_update_path,
+            large_text_close,
             get_folder_images,
             get_folder_videos,
             icon::get_file_icons,
@@ -7903,6 +8063,12 @@ pub fn run() {
             file_create::create_shortcut,
             file_create::create_office_file,
             excel_preview::get_excel_sheet_data,
+            excel_preview::open_excel_sheet,
+            excel_preview::get_excel_load_status,
+            excel_preview::get_excel_sheet_rows,
+            excel_preview::search_excel_sheet,
+            excel_preview::sort_excel_sheet,
+            excel_preview::close_excel_session,
             open_excel_preview_window,
             open_empty_excel_viewer_window,
             activity_log::write_activity_log,

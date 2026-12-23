@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.1.7",
+    "date": "2026-12-21",
+    "notes": {
+      "ko": [
+        "Excel Preview 성능 개선"
+      ],
+      "en": [
+        "Improved Excel Preview performance"
+      ],
+      "ja": [
+        "Excel Previewのパフォーマンスの向上"
+      ]
+    }
+  },
+  {
     "version": "1.1.6",
     "date": "2026-12-21",
     "notes": {

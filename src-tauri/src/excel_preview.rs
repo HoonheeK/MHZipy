@@ -1,12 +1,18 @@
 use base64::Engine as _;
 use calamine::{open_workbook_auto, Data, Reader, Sheets};
+use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Instant;
 use zip::ZipArchive;
+
+use crate::excel_fast_xlsx::{parse_shared_strings_streaming, stream_parse_xlsx_sheet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3043,4 +3049,1717 @@ pub async fn get_excel_sheet_data(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+
+// ============================================================================
+// Streaming Excel Session Engine (v2):
+// 1. Streaming OOXML style/height/formula-presence scan (zero full-XML String)
+// 2. Full-sheet Rust storage + viewport-only IPC (no 20,000-row truncation)
+// 3. Persistent workbook & per-sheet session cache (0ms sheet switches)
+// 4. Rust-side full-sheet search & Excel-style sorting across 100k+ rows
+// ============================================================================
+
+const STREAMING_ROW_THRESHOLD: usize = 5_000;
+const MAX_EXCEL_SESSIONS: usize = 6;
+static EXCEL_SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct StreamingStyleResult {
+    styles: Vec<ExcelCellStyle>,
+    num_fmts: Vec<Option<String>>,
+    /// Sparse style rows: only rows that contain at least one non-zero style index
+    style_rows: HashMap<usize, Vec<u16>>,
+    col_widths: Vec<Option<f32>>,
+    /// Sparse custom row heights (in px)
+    row_heights: HashMap<usize, f32>,
+    drawings: Vec<ExcelFloatingDrawing>,
+    auto_filter: Option<ExcelAutoFilterRange>,
+    eff_rows: usize,
+    eff_cols: usize,
+    has_formulas: bool,
+}
+
+/// Stream-scan a single XML tag `<...>` from a `BufRead` without loading the entire XML file.
+fn read_next_xml_tag<R: BufRead>(reader: &mut R, out: &mut Vec<u8>) -> std::io::Result<bool> {
+    out.clear();
+    // Skip until '<'
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(false);
+        }
+        if let Some(pos) = memchr::memchr(b'<', buf) {
+            reader.consume(pos);
+            break;
+        } else {
+            let len = buf.len();
+            reader.consume(len);
+        }
+    }
+    // Read until '>' (cap single tag at 64KB for safety)
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(!out.is_empty());
+        }
+        if let Some(pos) = memchr::memchr(b'>', buf) {
+            let take = pos + 1;
+            if out.len() + take <= 65_536 {
+                out.extend_from_slice(&buf[..take]);
+            }
+            reader.consume(take);
+            return Ok(true);
+        } else {
+            let len = buf.len();
+            if out.len() + len <= 65_536 {
+                out.extend_from_slice(buf);
+            }
+            reader.consume(len);
+        }
+    }
+}
+
+/// Streaming OOXML style / column-width / row-height / autoFilter / formula-presence extractor.
+/// Uses ~256 KB of buffer RAM even on 400 MB uncompressed sheet XMLs.
+fn extract_xlsx_styles_streaming(
+    file_path: &Path,
+    sheet_name: &str,
+    row_offset: usize,
+    col_offset: usize,
+    num_rows: usize,
+    num_cols: usize,
+) -> Option<StreamingStyleResult> {
+    let file = File::open(file_path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+
+    let cached = load_or_cache_workbook_styles(file_path, &mut archive)?;
+    let theme_colors = cached.theme_colors;
+    let styles = cached.styles;
+    let num_fmts = cached.num_fmts;
+
+    let sheet_path = find_sheet_xml_path(&mut archive, sheet_name)?;
+    let drawings =
+        extract_sheet_drawings(&mut archive, &sheet_path, row_offset, col_offset, &theme_colors);
+
+    let mut eff_rows = num_rows;
+    let mut eff_cols = num_cols;
+    if !drawings.is_empty() {
+        for d in &drawings {
+            eff_rows = eff_rows.max(d.to_row + 3);
+            eff_cols = eff_cols.max(d.to_col + 2);
+        }
+        eff_rows = eff_rows.max(30);
+        eff_cols = eff_cols.max(16);
+    }
+    // For drawing-only expansion, cap at reasonable bounds while never shrinking real data rows
+    let eff_rows = eff_rows.max(num_rows);
+    let eff_cols = eff_cols.max(num_cols);
+
+    let mut col_widths: Vec<Option<f32>> = vec![None; eff_cols];
+    let mut style_rows: HashMap<usize, Vec<u16>> = HashMap::new();
+    let mut row_heights: HashMap<usize, f32> = HashMap::new();
+    let mut auto_filter: Option<ExcelAutoFilterRange> = None;
+    let mut has_formulas = false;
+
+    let entry = archive.by_name(&sheet_path).ok()?;
+    let mut reader = BufReader::with_capacity(256 * 1024, entry);
+    let mut tag_buf = Vec::with_capacity(512);
+    let mut in_cols = false;
+    let mut in_sheet_data = false;
+    let mut current_row_adj: Option<usize> = None;
+    let mut current_row_default_style: u16 = 0;
+
+    while let Ok(true) = read_next_xml_tag(&mut reader, &mut tag_buf) {
+        let Ok(tag) = std::str::from_utf8(&tag_buf) else {
+            continue;
+        };
+
+        if in_sheet_data {
+            if tag.starts_with("<c ") {
+                if let Some(s_str) = get_attr(tag, "s") {
+                    if let Ok(s_idx) = s_str.parse::<u16>() {
+                        if s_idx != 0 && (s_idx as usize) < styles.len() {
+                            if let Some(r_str) = get_attr(tag, "r") {
+                                if let Some((r0, c0)) = parse_cell_ref(r_str) {
+                                    if r0 >= row_offset && c0 >= col_offset {
+                                        let adj_r = r0 - row_offset;
+                                        let adj_c = c0 - col_offset;
+                                        if adj_r < eff_rows && adj_c < eff_cols {
+                                            let row_vec = style_rows
+                                                .entry(adj_r)
+                                                .or_insert_with(|| vec![0u16; eff_cols]);
+                                            row_vec[adj_c] = s_idx;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if tag.starts_with("<f>") || tag.starts_with("<f ") {
+                has_formulas = true;
+            } else if tag.starts_with("<row ") || tag.starts_with("<row>") {
+                // Finalize previous row's customFormat default style if any
+                if let Some(prev_r) = current_row_adj.take() {
+                    if current_row_default_style != 0 {
+                        let row_vec = style_rows
+                            .entry(prev_r)
+                            .or_insert_with(|| vec![0u16; eff_cols]);
+                        for s in row_vec.iter_mut() {
+                            if *s == 0 {
+                                *s = current_row_default_style;
+                            }
+                        }
+                    }
+                }
+                current_row_default_style = 0;
+
+                if let Some(r_idx) = get_attr(tag, "r").and_then(|s| s.parse::<usize>().ok()) {
+                    let r0 = r_idx.saturating_sub(1);
+                    if r0 >= row_offset && r0 - row_offset < eff_rows {
+                        let adj_r = r0 - row_offset;
+                        current_row_adj = Some(adj_r);
+                        if let Some(ht) = get_attr(tag, "ht").and_then(|s| s.parse::<f32>().ok()) {
+                            row_heights.insert(adj_r, (ht * 1.333).clamp(4.0, 320.0));
+                        }
+                        if get_attr(tag, "customFormat") == Some("1") {
+                            if let Some(s_idx) =
+                                get_attr(tag, "s").and_then(|s| s.parse::<u16>().ok())
+                            {
+                                if (s_idx as usize) < styles.len() {
+                                    current_row_default_style = s_idx;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if tag.starts_with("</sheetData") {
+                if let Some(prev_r) = current_row_adj.take() {
+                    if current_row_default_style != 0 {
+                        let row_vec = style_rows
+                            .entry(prev_r)
+                            .or_insert_with(|| vec![0u16; eff_cols]);
+                        for s in row_vec.iter_mut() {
+                            if *s == 0 {
+                                *s = current_row_default_style;
+                            }
+                        }
+                    }
+                }
+                in_sheet_data = false;
+            }
+        } else if in_cols {
+            if tag.starts_with("<col ") {
+                let min_c = get_attr(tag, "min")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(1);
+                let max_c = get_attr(tag, "max")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(min_c);
+                if let Some(w) = get_attr(tag, "width").and_then(|s| s.parse::<f32>().ok()) {
+                    let px = (w * 7.5 + 5.0).clamp(6.0, 480.0);
+                    let start = min_c.saturating_sub(1);
+                    let end = max_c.saturating_sub(1).min(col_offset + eff_cols);
+                    for c in start..=end {
+                        if c >= col_offset {
+                            let adj_c = c - col_offset;
+                            if adj_c < eff_cols {
+                                col_widths[adj_c] = Some(px);
+                            }
+                        }
+                    }
+                }
+            } else if tag.starts_with("</cols") {
+                in_cols = false;
+            }
+        } else if tag.starts_with("<sheetData>") || tag.starts_with("<sheetData ") {
+            in_sheet_data = true;
+        } else if tag.starts_with("<cols>") || tag.starts_with("<cols ") {
+            in_cols = true;
+        } else if tag.starts_with("<autoFilter ") && auto_filter.is_none() {
+            auto_filter = get_attr(tag, "ref")
+                .and_then(parse_cell_range_ref)
+                .and_then(|(sr, sc, er, ec)| {
+                    if er < row_offset || ec < col_offset {
+                        return None;
+                    }
+                    let adj_sr = sr.saturating_sub(row_offset);
+                    let adj_sc = sc.saturating_sub(col_offset);
+                    let adj_er = er.saturating_sub(row_offset).min(eff_rows.saturating_sub(1));
+                    let adj_ec = ec.saturating_sub(col_offset).min(eff_cols.saturating_sub(1));
+                    if adj_sr < eff_rows && adj_sc < eff_cols {
+                        Some(ExcelAutoFilterRange {
+                            start_row: adj_sr,
+                            start_col: adj_sc,
+                            end_row: adj_er.max(adj_sr),
+                            end_col: adj_ec.max(adj_sc),
+                        })
+                    } else {
+                        None
+                    }
+                });
+        }
+    }
+
+    Some(StreamingStyleResult {
+        styles,
+        num_fmts,
+        style_rows,
+        col_widths,
+        row_heights,
+        drawings,
+        auto_filter,
+        eff_rows,
+        eff_cols,
+        has_formulas,
+    })
+}
+
+struct CachedSheet {
+    total_rows: usize,
+    total_cols: usize,
+    row_offset: usize,
+    col_offset: usize,
+    rows: Vec<Vec<String>>,
+    merges: Vec<ExcelMergeRange>,
+    styles: Vec<ExcelCellStyle>,
+    style_rows: HashMap<usize, Vec<u16>>,
+    col_widths: Vec<Option<f32>>,
+    row_heights: HashMap<usize, f32>,
+    has_styles: bool,
+    drawings: Vec<ExcelFloatingDrawing>,
+    auto_filter: Option<ExcelAutoFilterRange>,
+    raw_cell_values: HashMap<String, String>,
+    formulas: HashMap<String, String>,
+    /// Optional row permutation when sorted in Rust
+    row_order: Option<Vec<usize>>,
+    /// True while background streaming thread is still appending remaining rows
+    is_loading_more: bool,
+}
+
+struct ExcelWorkbookSession {
+    file_path: String,
+    cache_key: String,
+    ext: String,
+    sheet_names: Vec<String>,
+    /// For .xlsx/.xlsm: sheet name -> zip path (e.g. "xl/worksheets/sheet1.xml")
+    sheet_paths: HashMap<String, String>,
+    /// For .xlsx/.xlsm: cached shared strings parsed once per workbook
+    shared_strings: Arc<Vec<String>>,
+    /// For .xlsx/.xlsm: cached theme + styles + num_fmts
+    theme_styles: Option<CachedWorkbookThemeStyles>,
+    /// Keep opened calamine workbook alive for legacy formats (.xls/.xlsb/.ods)
+    workbook: Option<Sheets<BufReader<File>>>,
+    sheets: HashMap<String, Arc<Mutex<CachedSheet>>>,
+    /// Shared cancellation flag to stop background loaders immediately on close/reload
+    cancelled: Arc<AtomicBool>,
+    prewarm_started: bool,
+}
+
+static EXCEL_SESSIONS: OnceLock<DashMap<String, Arc<Mutex<ExcelWorkbookSession>>>> =
+    OnceLock::new();
+
+fn excel_sessions() -> &'static DashMap<String, Arc<Mutex<ExcelWorkbookSession>>> {
+    EXCEL_SESSIONS.get_or_init(DashMap::new)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcelSheetMetaResponse {
+    pub session_id: String,
+    pub sheet_names: Vec<String>,
+    pub selected_sheet: String,
+    pub total_rows: usize,
+    pub total_cols: usize,
+    pub row_offset: usize,
+    pub col_offset: usize,
+    pub truncated: bool,
+    pub streaming_mode: bool,
+    pub is_loading_more: bool,
+    pub open_ms: u64,
+    pub merges: Vec<ExcelMergeRange>,
+    pub styles: Vec<ExcelCellStyle>,
+    pub col_widths: Vec<Option<f32>>,
+    pub row_heights_sparse: HashMap<usize, f32>,
+    pub has_styles: bool,
+    pub drawings: Vec<ExcelFloatingDrawing>,
+    pub auto_filter: Option<ExcelAutoFilterRange>,
+    pub sample_rows: Vec<Vec<String>>,
+    /// Populated only when !streaming_mode (small sheets <= 5,000 rows) for 1-roundtrip load
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_rows: Option<Vec<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_style_rows: Option<Vec<Vec<u16>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_raw_cell_values: Option<HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_formulas: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcelSheetRowsPage {
+    pub start_row: usize,
+    pub total_rows: usize,
+    pub rows: Vec<Vec<String>>,
+    pub style_rows: HashMap<usize, Vec<u16>>,
+    pub raw_cell_values: HashMap<String, String>,
+    pub formulas: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcelSearchHit {
+    pub row: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcelSearchResult {
+    pub hits: Vec<ExcelSearchHit>,
+    pub total_found: usize,
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcelSortResult {
+    pub total_rows: usize,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcelLoadStatusResponse {
+    pub total_rows: usize,
+    pub total_cols: usize,
+    pub is_loading_more: bool,
+    pub merges: Vec<ExcelMergeRange>,
+    pub auto_filter: Option<ExcelAutoFilterRange>,
+}
+
+/// Extract ordered sheet names and their ZIP XML paths from `xl/workbook.xml` + `xl/_rels/workbook.xml.rels`.
+fn parse_xlsx_sheet_list(archive: &mut ZipArchive<File>) -> Option<(Vec<String>, HashMap<String, String>)> {
+    let wb_xml = read_zip_string(archive, "xl/workbook.xml")?;
+    let rels_xml = read_zip_string(archive, "xl/_rels/workbook.xml.rels")?;
+
+    let mut rid_to_target: HashMap<String, String> = HashMap::new();
+    for rel_el in iter_elements(&rels_xml, "Relationship") {
+        if let (Some(id), Some(target)) = (get_attr(rel_el, "Id"), get_attr(rel_el, "Target")) {
+            let clean = target.trim_start_matches('/');
+            let full = if clean.starts_with("xl/") {
+                clean.to_string()
+            } else {
+                format!("xl/{}", clean.trim_start_matches("../"))
+            };
+            rid_to_target.insert(id.to_string(), full);
+        }
+    }
+
+    let mut names = Vec::new();
+    let mut paths = HashMap::new();
+    for sheet_el in iter_elements(&wb_xml, "sheet") {
+        if let Some(name_raw) = get_attr(sheet_el, "name") {
+            let name = crate::excel_fast_xlsx::unescape_xml(name_raw);
+            let rid = get_attr(sheet_el, "r:id").or_else(|| get_attr(sheet_el, "id"));
+            if let Some(rid_val) = rid {
+                if let Some(target_path) = rid_to_target.get(rid_val) {
+                    names.push(name.clone());
+                    paths.insert(name, target_path.clone());
+                }
+            }
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some((names, paths))
+}
+
+/// Start single-pass progressive streaming load for an `.xlsx`/`.xlsm` sheet.
+/// Returns as soon as the first 1,500 rows (or EOF) are loaded (~30–100ms), while continuing
+/// to stream the remaining rows in the background without reopening the ZIP.
+fn start_fast_xlsx_sheet_load(
+    file_path: String,
+    sheet_path: String,
+    shared_strings: Arc<Vec<String>>,
+    theme_styles: Option<CachedWorkbookThemeStyles>,
+    cancelled: Arc<AtomicBool>,
+    wait_for_first_batch: bool,
+    on_complete_prewarm: Option<Box<dyn FnOnce() + Send + 'static>>,
+) -> Arc<Mutex<CachedSheet>> {
+    let styles_vec = theme_styles
+        .as_ref()
+        .map(|ts| ts.styles.clone())
+        .unwrap_or_default();
+    let has_styles = !styles_vec.is_empty();
+
+    let sheet_arc = Arc::new(Mutex::new(CachedSheet {
+        total_rows: 0,
+        total_cols: 1,
+        row_offset: 0,
+        col_offset: 0,
+        rows: Vec::new(),
+        merges: Vec::new(),
+        styles: styles_vec,
+        style_rows: HashMap::new(),
+        col_widths: Vec::new(),
+        row_heights: HashMap::new(),
+        has_styles,
+        drawings: Vec::new(),
+        auto_filter: None,
+        raw_cell_values: HashMap::new(),
+        formulas: HashMap::new(),
+        row_order: None,
+        is_loading_more: true,
+    }));
+
+    let ready_signal = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_sheet = Arc::clone(&sheet_arc);
+    let worker_signal = Arc::clone(&ready_signal);
+
+    std::thread::spawn(move || {
+        let notify_ready = |sig: &Arc<(Mutex<bool>, Condvar)>| {
+            if let Ok(mut done) = sig.0.lock() {
+                if !*done {
+                    *done = true;
+                    sig.1.notify_all();
+                }
+            }
+        };
+
+        let result = (|| -> Option<()> {
+            let f = File::open(&file_path).ok()?;
+            let mut archive = ZipArchive::new(f).ok()?;
+
+            let theme_colors = theme_styles
+                .as_ref()
+                .map(|ts| ts.theme_colors.clone())
+                .unwrap_or_else(default_theme_colors);
+            let num_fmts = theme_styles
+                .as_ref()
+                .map(|ts| ts.num_fmts.clone())
+                .unwrap_or_default();
+            let styles_len = theme_styles
+                .as_ref()
+                .map(|ts| ts.styles.len())
+                .unwrap_or(0);
+
+            // Extract drawings (fast: only reads small drawing XMLs if sheet rels exist)
+            let drawings =
+                extract_sheet_drawings(&mut archive, &sheet_path, 0, 0, &theme_colors);
+            if !drawings.is_empty() {
+                if let Ok(mut sh) = worker_sheet.lock() {
+                    sh.drawings = drawings;
+                }
+            }
+
+            let entry = archive.by_name(&sheet_path).ok()?;
+
+            stream_parse_xlsx_sheet(
+                entry,
+                &shared_strings,
+                styles_len,
+                &num_fmts,
+                format_excel_number,
+                1_500, // First screen ready after 1,500 rows (~30-80ms!)
+                8_000, // Subsequent background chunks
+                &cancelled,
+                |header| {
+                    if let Ok(mut sh) = worker_sheet.lock() {
+                        if !header.col_widths.is_empty() {
+                            sh.col_widths = header.col_widths;
+                        }
+                        if header.dimension_cols > sh.total_cols {
+                            sh.total_cols = header.dimension_cols;
+                        }
+                    }
+                },
+                |mut batch, is_first| {
+                    if let Ok(mut sh) = worker_sheet.lock() {
+                        if batch.max_cols > sh.total_cols {
+                            sh.total_cols = batch.max_cols;
+                        }
+                        sh.rows.append(&mut batch.rows);
+                        sh.total_rows = sh.rows.len();
+                        for (r, sr) in batch.style_rows {
+                            sh.style_rows.insert(r, sr);
+                        }
+                        for (r, h) in batch.row_heights {
+                            sh.row_heights.insert(r, h);
+                        }
+                        for (k, v) in batch.formulas {
+                            sh.formulas.insert(k, v);
+                        }
+                        for (k, v) in batch.raw_cell_values {
+                            sh.raw_cell_values.insert(k, v);
+                        }
+                    }
+                    if is_first {
+                        notify_ready(&worker_signal);
+                    }
+                },
+                |footer| {
+                    if let Ok(mut sh) = worker_sheet.lock() {
+                        let total_r = sh.rows.len();
+                        let total_c = sh.total_cols;
+                        for (sr, sc, er, ec) in footer.merges {
+                            if sr < total_r && sc < total_c {
+                                let rowspan = er.min(total_r.saturating_sub(1)).saturating_sub(sr) + 1;
+                                let colspan = ec.min(total_c.saturating_sub(1)).saturating_sub(sc) + 1;
+                                if rowspan > 1 || colspan > 1 {
+                                    sh.merges.push(ExcelMergeRange {
+                                        row: sr,
+                                        col: sc,
+                                        rowspan,
+                                        colspan,
+                                    });
+                                }
+                            }
+                        }
+                        if let Some((sr, sc, er, ec)) = footer.auto_filter {
+                            if sr < total_r && sc < total_c {
+                                sh.auto_filter = Some(ExcelAutoFilterRange {
+                                    start_row: sr,
+                                    start_col: sc,
+                                    end_row: er.min(total_r.saturating_sub(1)).max(sr),
+                                    end_col: ec.min(total_c.saturating_sub(1)).max(sc),
+                                });
+                            }
+                        }
+                        // Ensure drawing-only sheets have enough grid area
+                        if !sh.drawings.is_empty() {
+                            let mut eff_r = sh.total_rows;
+                            let mut eff_c = sh.total_cols;
+                            for d in &sh.drawings {
+                                eff_r = eff_r.max(d.to_row + 3);
+                                eff_c = eff_c.max(d.to_col + 2);
+                            }
+                            eff_r = eff_r.max(30).min(sh.total_rows.max(500));
+                            eff_c = eff_c.max(16).min(sh.total_cols.max(80));
+                            if eff_c > sh.total_cols {
+                                sh.total_cols = eff_c;
+                            }
+                            if eff_r > sh.rows.len() {
+                                while sh.rows.len() < eff_r {
+                                    sh.rows.push(Vec::new());
+                                }
+                                sh.total_rows = sh.rows.len();
+                            }
+                        }
+                        sh.is_loading_more = false;
+                    }
+                },
+            );
+            Some(())
+        })();
+
+        if result.is_none() {
+            if let Ok(mut sh) = worker_sheet.lock() {
+                sh.is_loading_more = false;
+            }
+        }
+        notify_ready(&worker_signal);
+
+        if !cancelled.load(Ordering::Relaxed) {
+            if let Some(prewarm_cb) = on_complete_prewarm {
+                prewarm_cb();
+            }
+        }
+    });
+
+    if wait_for_first_batch {
+        if let Ok(mut done) = ready_signal.0.lock() {
+            while !*done {
+                done = match ready_signal.1.wait(done) {
+                    Ok(g) => g,
+                    Err(_) => break,
+                };
+            }
+        }
+    }
+
+    sheet_arc
+}
+
+fn build_meta_response(
+    session_id: &str,
+    sheet_names: &[String],
+    selected_sheet: &str,
+    sheet: &CachedSheet,
+    open_ms: u64,
+) -> ExcelSheetMetaResponse {
+    let streaming_mode = sheet.is_loading_more || sheet.total_rows > STREAMING_ROW_THRESHOLD;
+    let sample_rows: Vec<Vec<String>> = sheet.rows.iter().take(60).cloned().collect();
+
+    let (initial_rows, initial_style_rows, initial_raw_cell_values, initial_formulas) =
+        if !streaming_mode {
+            let mut dense_styles = Vec::with_capacity(sheet.rows.len());
+            if sheet.has_styles {
+                for r in 0..sheet.rows.len() {
+                    if let Some(sr) = sheet.style_rows.get(&r) {
+                        dense_styles.push(sr.clone());
+                    } else {
+                        dense_styles.push(vec![0u16; sheet.total_cols]);
+                    }
+                }
+            }
+            (
+                Some(sheet.rows.clone()),
+                Some(dense_styles),
+                Some(sheet.raw_cell_values.clone()),
+                Some(sheet.formulas.clone()),
+            )
+        } else {
+            (None, None, None, None)
+        };
+
+    ExcelSheetMetaResponse {
+        session_id: session_id.to_string(),
+        sheet_names: sheet_names.to_vec(),
+        selected_sheet: selected_sheet.to_string(),
+        total_rows: sheet.total_rows,
+        total_cols: sheet.total_cols,
+        row_offset: sheet.row_offset,
+        col_offset: sheet.col_offset,
+        truncated: false,
+        streaming_mode,
+        is_loading_more: sheet.is_loading_more,
+        open_ms,
+        merges: sheet.merges.clone(),
+        styles: sheet.styles.clone(),
+        col_widths: sheet.col_widths.clone(),
+        row_heights_sparse: sheet.row_heights.clone(),
+        has_styles: sheet.has_styles,
+        drawings: sheet.drawings.clone(),
+        auto_filter: sheet.auto_filter.clone(),
+        sample_rows,
+        initial_rows,
+        initial_style_rows,
+        initial_raw_cell_values,
+        initial_formulas,
+    }
+}
+
+fn load_sheet_into_session(
+    session: &mut ExcelWorkbookSession,
+    selected_sheet: &str,
+) -> Result<Arc<Mutex<CachedSheet>>, String> {
+    if let Some(existing) = session.sheets.get(selected_sheet) {
+        return Ok(Arc::clone(existing));
+    }
+
+    let p = Path::new(&session.file_path);
+
+    if session.ext == "csv" || session.ext == "tsv" {
+        let bytes = std::fs::read(p).map_err(|e| format!("Failed to read file: {}", e))?;
+        let (decoded, _, _) = encoding_rs::UTF_8.decode(&bytes);
+        let content = decoded.trim_start_matches('\u{feff}');
+        let delimiter = if session.ext == "tsv" { '\t' } else { ',' };
+        let (rows, total_rows, total_cols, _) = parse_delimited_text(content, delimiter, 1_048_576);
+        let sheet = Arc::new(Mutex::new(CachedSheet {
+            total_rows,
+            total_cols,
+            row_offset: 0,
+            col_offset: 0,
+            rows,
+            merges: Vec::new(),
+            styles: Vec::new(),
+            style_rows: HashMap::new(),
+            col_widths: Vec::new(),
+            row_heights: HashMap::new(),
+            has_styles: false,
+            drawings: Vec::new(),
+            auto_filter: None,
+            raw_cell_values: HashMap::new(),
+            formulas: HashMap::new(),
+            row_order: None,
+            is_loading_more: false,
+        }));
+        session
+            .sheets
+            .insert(selected_sheet.to_string(), Arc::clone(&sheet));
+        return Ok(sheet);
+    }
+
+    let workbook = session
+        .workbook
+        .as_mut()
+        .ok_or_else(|| "Workbook not initialized".to_string())?;
+
+    let is_ooxml = session.ext == "xlsx" || session.ext == "xlsm";
+
+    let mut raw_merges: Vec<(u32, u32, u32, u32)> = Vec::new();
+    match workbook {
+        Sheets::Xlsx(xlsx) => {
+            if let Ok(m_list) = xlsx.merge_cells_by_sheet_name(selected_sheet) {
+                for m in m_list {
+                    raw_merges.push((m.start.0, m.start.1, m.end.0, m.end.1));
+                }
+            }
+        }
+        Sheets::Xls(xls) => {
+            if let Ok(m_list) = xls.merge_cells_by_sheet_name(selected_sheet) {
+                for m in m_list {
+                    raw_merges.push((m.start.0, m.start.1, m.end.0, m.end.1));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Read worksheet range (calamine)
+    let range = workbook
+        .worksheet_range(selected_sheet)
+        .map_err(|e| format!("Failed to read sheet '{}': {}", selected_sheet, e))?;
+
+    let (start_r, start_c) = range
+        .start()
+        .map(|(r, c)| (r as usize, c as usize))
+        .unwrap_or((0, 0));
+    let (range_rows, range_cols) = range.get_size();
+
+    let pad_rows = if start_r <= 50 { start_r } else { 0 };
+    let pad_cols = if start_c <= 50 { start_c } else { 0 };
+    let row_offset = start_r - pad_rows;
+    let col_offset = start_c - pad_cols;
+
+    let mut total_rows = pad_rows + range_rows;
+    let mut total_cols = pad_cols + range_cols;
+
+    // Run streaming OOXML style extraction in parallel with row conversion!
+    let (mut rows, mut raw_nums, ooxml_styles) = std::thread::scope(|scope| {
+        let style_handle = if is_ooxml {
+            let sheet_name_ref = selected_sheet;
+            Some(scope.spawn(move || {
+                extract_xlsx_styles_streaming(
+                    p,
+                    sheet_name_ref,
+                    row_offset,
+                    col_offset,
+                    total_rows,
+                    total_cols,
+                )
+            }))
+        } else {
+            None
+        };
+
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(total_rows);
+        let mut raw_nums: Vec<Vec<Option<f64>>> = Vec::with_capacity(total_rows);
+        for _ in 0..pad_rows {
+            rows.push(vec![String::new(); total_cols]);
+            raw_nums.push(vec![None; total_cols]);
+        }
+
+        for row in range.rows() {
+            let mut r = Vec::with_capacity(total_cols);
+            let mut rn = Vec::with_capacity(total_cols);
+            for _ in 0..pad_cols {
+                r.push(String::new());
+                rn.push(None);
+            }
+            for cell in row {
+                let num_val = match cell {
+                    Data::Float(f) => Some(*f),
+                    Data::Int(i) => Some(*i as f64),
+                    _ => None,
+                };
+                rn.push(num_val);
+                r.push(cell_to_string(cell));
+            }
+            rows.push(r);
+            raw_nums.push(rn);
+        }
+
+        let styles_res = style_handle.and_then(|h| h.join().ok()).flatten();
+        (rows, raw_nums, styles_res)
+    });
+
+    // Only parse formulas if the streaming scan actually detected <f> tags (or non-OOXML format)!
+    let should_parse_formulas = match &ooxml_styles {
+        Some(s) => s.has_formulas,
+        None => true,
+    };
+
+    let mut formulas: HashMap<String, String> = HashMap::new();
+    if should_parse_formulas {
+        if let Ok(formula_range) = workbook.worksheet_formula(selected_sheet) {
+            let (f_start_r, f_start_c) = formula_range
+                .start()
+                .map(|(r, c)| (r as usize, c as usize))
+                .unwrap_or((0, 0));
+            for (rel_r, rel_c, f_str) in formula_range.used_cells() {
+                let trimmed = f_str.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let abs_r = f_start_r + rel_r;
+                let abs_c = f_start_c + rel_c;
+                if abs_r < row_offset || abs_c < col_offset {
+                    continue;
+                }
+                let adj_r = abs_r - row_offset;
+                let adj_c = abs_c - col_offset;
+                let normalized = if trimmed.starts_with('=') {
+                    trimmed.to_string()
+                } else {
+                    format!("={}", trimmed)
+                };
+                formulas.insert(format!("{},{}", adj_r, adj_c), normalized);
+            }
+        }
+    }
+
+    let mut merges: Vec<ExcelMergeRange> = Vec::new();
+    for (sr, sc, er, ec) in raw_merges {
+        let sr = sr as usize;
+        let sc = sc as usize;
+        let er = er as usize;
+        let ec = ec as usize;
+        if sr < row_offset || sc < col_offset {
+            continue;
+        }
+        let adj_r = sr - row_offset;
+        let adj_c = sc - col_offset;
+        if adj_r >= total_rows || adj_c >= total_cols {
+            continue;
+        }
+        let adj_er = er.saturating_sub(row_offset).min(total_rows.saturating_sub(1));
+        let adj_ec = ec.saturating_sub(col_offset).min(total_cols.saturating_sub(1));
+        let rowspan = adj_er.saturating_sub(adj_r) + 1;
+        let colspan = adj_ec.saturating_sub(adj_c) + 1;
+        if rowspan > 1 || colspan > 1 {
+            merges.push(ExcelMergeRange {
+                row: adj_r,
+                col: adj_c,
+                rowspan,
+                colspan,
+            });
+        }
+    }
+
+    let mut raw_cell_values: HashMap<String, String> = HashMap::new();
+    let (styles, style_rows, col_widths, row_heights, has_styles, drawings, auto_filter) =
+        match ooxml_styles {
+            Some(s) => {
+                if s.eff_cols > total_cols {
+                    total_cols = s.eff_cols;
+                    for r in &mut rows {
+                        r.resize(total_cols, String::new());
+                    }
+                    for rn in &mut raw_nums {
+                        rn.resize(total_cols, None);
+                    }
+                }
+                if s.eff_rows > rows.len() {
+                    total_rows = total_rows.max(s.eff_rows);
+                    while rows.len() < s.eff_rows {
+                        rows.push(vec![String::new(); total_cols]);
+                        raw_nums.push(vec![None; total_cols]);
+                    }
+                }
+
+                // Apply Excel number formatting only on rows that actually have styles!
+                if !s.num_fmts.is_empty() && !s.style_rows.is_empty() {
+                    for (&r_idx, s_row) in &s.style_rows {
+                        if let (Some(row_vals), Some(n_row)) =
+                            (rows.get_mut(r_idx), raw_nums.get(r_idx))
+                        {
+                            for (c_idx, cell_str) in row_vals.iter_mut().enumerate() {
+                                if let Some(num_v) = n_row.get(c_idx).and_then(|v| *v) {
+                                    let s_idx = s_row.get(c_idx).copied().unwrap_or(0) as usize;
+                                    if let Some(Some(fmt_code)) = s.num_fmts.get(s_idx) {
+                                        if let Some(formatted) =
+                                            format_excel_number(num_v, fmt_code)
+                                        {
+                                            if formatted != *cell_str {
+                                                raw_cell_values.insert(
+                                                    format!("{},{}", r_idx, c_idx),
+                                                    cell_str.clone(),
+                                                );
+                                                *cell_str = formatted;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (
+                    s.styles,
+                    s.style_rows,
+                    s.col_widths,
+                    s.row_heights,
+                    true,
+                    s.drawings,
+                    s.auto_filter,
+                )
+            }
+            None => (
+                Vec::new(),
+                HashMap::new(),
+                Vec::new(),
+                HashMap::new(),
+                false,
+                Vec::new(),
+                None,
+            ),
+        };
+
+    let sheet = Arc::new(Mutex::new(CachedSheet {
+        total_rows: rows.len().max(total_rows),
+        total_cols,
+        row_offset,
+        col_offset,
+        rows,
+        merges,
+        styles,
+        style_rows,
+        col_widths,
+        row_heights,
+        has_styles,
+        drawings,
+        auto_filter,
+        raw_cell_values,
+        formulas,
+        row_order: None,
+        is_loading_more: false,
+    }));
+
+    session
+        .sheets
+        .insert(selected_sheet.to_string(), Arc::clone(&sheet));
+    Ok(sheet)
+}
+
+fn spawn_prewarm_other_sheets(sess_arc: Arc<Mutex<ExcelWorkbookSession>>, skip_sheet: String) {
+    let (file_path, shared_strings, theme_styles, cancelled, targets) = {
+        let Ok(mut sess) = sess_arc.lock() else {
+            return;
+        };
+        if sess.prewarm_started || sess.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        sess.prewarm_started = true;
+        let targets: Vec<(String, String)> = sess
+            .sheet_names
+            .iter()
+            .filter(|n| *n != &skip_sheet && !sess.sheets.contains_key(*n))
+            .take(3)
+            .filter_map(|n| sess.sheet_paths.get(n).map(|p| (n.clone(), p.clone())))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        (
+            sess.file_path.clone(),
+            Arc::clone(&sess.shared_strings),
+            sess.theme_styles.clone(),
+            Arc::clone(&sess.cancelled),
+            targets,
+        )
+    };
+
+    for (name, sheet_path) in targets {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let sh = start_fast_xlsx_sheet_load(
+            file_path.clone(),
+            sheet_path,
+            Arc::clone(&shared_strings),
+            theme_styles.clone(),
+            Arc::clone(&cancelled),
+            false,
+            None,
+        );
+        if let Ok(mut sess) = sess_arc.lock() {
+            sess.sheets.entry(name).or_insert(sh);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn open_excel_sheet(
+    file_path: String,
+    sheet_name: Option<String>,
+    session_id: Option<String>,
+    force_reload: Option<bool>,
+) -> Result<ExcelSheetMetaResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let p = Path::new(&file_path);
+        if !p.exists() {
+            return Err(format!("File not found: {}", file_path));
+        }
+        let cache_key = workbook_cache_key(p);
+        let force = force_reload.unwrap_or(false);
+        let sessions = excel_sessions();
+
+        // Try reusing existing session if same file & mtime/size unchanged
+        if !force {
+            if let Some(ref sid) = session_id {
+                if let Some(entry) = sessions.get(sid) {
+                    let sess_arc = Arc::clone(entry.value());
+                    drop(entry);
+                    let mut sess = sess_arc.lock().map_err(|_| "Session lock poisoned")?;
+                    if sess.cache_key == cache_key {
+                        let target = sheet_name
+                            .clone()
+                            .filter(|n| sess.sheet_names.contains(n))
+                            .unwrap_or_else(|| sess.sheet_names[0].clone());
+
+                        // Fast path: already loaded or pre-warmed!
+                        if let Some(existing) = sess.sheets.get(&target) {
+                            let sheet = existing.lock().map_err(|_| "Sheet lock poisoned")?;
+                            return Ok(build_meta_response(
+                                sid,
+                                &sess.sheet_names,
+                                &target,
+                                &sheet,
+                                started.elapsed().as_millis() as u64,
+                            ));
+                        }
+
+                        // Fast single-pass progressive load for .xlsx/.xlsm
+                        if let Some(sheet_path) = sess.sheet_paths.get(&target).cloned() {
+                            let sh_arc = start_fast_xlsx_sheet_load(
+                                sess.file_path.clone(),
+                                sheet_path,
+                                Arc::clone(&sess.shared_strings),
+                                sess.theme_styles.clone(),
+                                Arc::clone(&sess.cancelled),
+                                true,
+                                None,
+                            );
+                            sess.sheets.insert(target.clone(), Arc::clone(&sh_arc));
+                            let sheet = sh_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+                            return Ok(build_meta_response(
+                                sid,
+                                &sess.sheet_names,
+                                &target,
+                                &sheet,
+                                started.elapsed().as_millis() as u64,
+                            ));
+                        }
+
+                        // Fallback for .xls / .xlsb / .ods / .csv
+                        let sheet_arc = load_sheet_into_session(&mut sess, &target)?;
+                        let sheet = sheet_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+                        return Ok(build_meta_response(
+                            sid,
+                            &sess.sheet_names,
+                            &target,
+                            &sheet,
+                            started.elapsed().as_millis() as u64,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Remove & cancel old session if force-reloading
+        if let Some(ref sid) = session_id {
+            if let Some((_, old_arc)) = sessions.remove(sid) {
+                if let Ok(old) = old_arc.lock() {
+                    old.cancelled.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_ooxml = ext == "xlsx" || ext == "xlsm";
+
+        // Ultra-fast single-pass progressive path for .xlsx / .xlsm
+        if is_ooxml {
+            let f = File::open(p).map_err(|e| format!("Failed to open Excel file: {}", e))?;
+            let mut archive =
+                ZipArchive::new(f).map_err(|e| format!("Invalid XLSX archive: {}", e))?;
+
+            if let Some((sheet_names, sheet_paths)) = parse_xlsx_sheet_list(&mut archive) {
+                let theme_styles = load_or_cache_workbook_styles(p, &mut archive);
+                let shared_strings = match archive.by_name("xl/sharedStrings.xml") {
+                    Ok(ss_entry) => Arc::new(parse_shared_strings_streaming(ss_entry)),
+                    Err(_) => Arc::new(Vec::new()),
+                };
+                drop(archive);
+
+                let target = sheet_name
+                    .clone()
+                    .filter(|n| sheet_names.contains(n))
+                    .unwrap_or_else(|| sheet_names[0].clone());
+
+                if let Some(sheet_path) = sheet_paths.get(&target).cloned() {
+                    let cancelled = Arc::new(AtomicBool::new(false));
+                    let new_sid = format!(
+                        "xl_{}",
+                        EXCEL_SESSION_COUNTER.fetch_add(1, Ordering::Relaxed)
+                    );
+
+                    let sess_arc = Arc::new(Mutex::new(ExcelWorkbookSession {
+                        file_path: file_path.clone(),
+                        cache_key,
+                        ext,
+                        sheet_names: sheet_names.clone(),
+                        sheet_paths,
+                        shared_strings: Arc::clone(&shared_strings),
+                        theme_styles: theme_styles.clone(),
+                        workbook: None,
+                        sheets: HashMap::new(),
+                        cancelled: Arc::clone(&cancelled),
+                        prewarm_started: false,
+                    }));
+
+                    let prewarm_sess = Arc::clone(&sess_arc);
+                    let prewarm_skip = target.clone();
+                    let sh_arc = start_fast_xlsx_sheet_load(
+                        file_path.clone(),
+                        sheet_path,
+                        shared_strings,
+                        theme_styles,
+                        cancelled,
+                        true,
+                        Some(Box::new(move || {
+                            spawn_prewarm_other_sheets(prewarm_sess, prewarm_skip);
+                        })),
+                    );
+
+                    let resp = {
+                        if let Ok(mut s) = sess_arc.lock() {
+                            s.sheets.insert(target.clone(), Arc::clone(&sh_arc));
+                        }
+                        let sheet = sh_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+                        build_meta_response(
+                            &new_sid,
+                            &sheet_names,
+                            &target,
+                            &sheet,
+                            started.elapsed().as_millis() as u64,
+                        )
+                    };
+
+                    if sessions.len() >= MAX_EXCEL_SESSIONS {
+                        if let Some(oldest_key) = sessions.iter().next().map(|e| e.key().clone()) {
+                            if let Some((_, old_arc)) = sessions.remove(&oldest_key) {
+                                if let Ok(old) = old_arc.lock() {
+                                    old.cancelled.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                    sessions.insert(new_sid, sess_arc);
+                    return Ok(resp);
+                }
+            }
+        }
+
+        // Legacy formats (.xls / .xlsb / .ods / .csv / .tsv) via calamine
+        let (workbook, sheet_names) = if ext == "csv" || ext == "tsv" {
+            let name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Sheet1")
+                .to_string();
+            (None, vec![name])
+        } else {
+            let wb = open_workbook_auto(p)
+                .map_err(|e| format!("Failed to open Excel workbook: {}", e))?;
+            let names = wb.sheet_names().to_vec();
+            if names.is_empty() {
+                return Err("Workbook does not contain any sheets.".to_string());
+            }
+            (Some(wb), names)
+        };
+
+        let target = sheet_name
+            .filter(|n| sheet_names.contains(n))
+            .unwrap_or_else(|| sheet_names[0].clone());
+
+        let mut sess = ExcelWorkbookSession {
+            file_path: file_path.clone(),
+            cache_key,
+            ext,
+            sheet_names,
+            sheet_paths: HashMap::new(),
+            shared_strings: Arc::new(Vec::new()),
+            theme_styles: None,
+            workbook,
+            sheets: HashMap::new(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            prewarm_started: true,
+        };
+
+        let sheet_arc = load_sheet_into_session(&mut sess, &target)?;
+        let new_sid = format!(
+            "xl_{}",
+            EXCEL_SESSION_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+
+        let resp = {
+            let sheet = sheet_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+            build_meta_response(
+                &new_sid,
+                &sess.sheet_names,
+                &target,
+                &sheet,
+                started.elapsed().as_millis() as u64,
+            )
+        };
+
+        if sessions.len() >= MAX_EXCEL_SESSIONS {
+            if let Some(oldest_key) = sessions.iter().next().map(|e| e.key().clone()) {
+                sessions.remove(&oldest_key);
+            }
+        }
+        sessions.insert(new_sid, Arc::new(Mutex::new(sess)));
+        Ok(resp)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_excel_load_status(
+    session_id: String,
+    sheet_name: String,
+) -> Result<ExcelLoadStatusResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sess_arc = excel_sessions()
+            .get(&session_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| format!("Excel session not found: {}", session_id))?;
+
+        let sheet_arc = {
+            let sess = sess_arc.lock().map_err(|_| "Session lock poisoned")?;
+            sess.sheets
+                .get(&sheet_name)
+                .map(Arc::clone)
+                .ok_or_else(|| format!("Sheet '{}' not loaded", sheet_name))?
+        };
+
+        let sheet = sheet_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+        Ok(ExcelLoadStatusResponse {
+            total_rows: sheet.total_rows,
+            total_cols: sheet.total_cols,
+            is_loading_more: sheet.is_loading_more,
+            merges: if sheet.is_loading_more {
+                Vec::new()
+            } else {
+                sheet.merges.clone()
+            },
+            auto_filter: if sheet.is_loading_more {
+                None
+            } else {
+                sheet.auto_filter.clone()
+            },
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_excel_sheet_rows(
+    session_id: String,
+    sheet_name: String,
+    start_row: usize,
+    count: usize,
+) -> Result<ExcelSheetRowsPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let sess_arc = excel_sessions()
+            .get(&session_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| format!("Excel session not found: {}", session_id))?;
+
+        let sheet_arc = {
+            let sess = sess_arc.lock().map_err(|_| "Session lock poisoned")?;
+            sess.sheets
+                .get(&sheet_name)
+                .map(Arc::clone)
+                .ok_or_else(|| format!("Sheet '{}' not loaded in session", sheet_name))?
+        };
+
+        let sheet = sheet_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+        let total = sheet.rows.len();
+        if start_row >= total || count == 0 {
+            return Ok(ExcelSheetRowsPage {
+                start_row,
+                total_rows: total,
+                rows: Vec::new(),
+                style_rows: HashMap::new(),
+                raw_cell_values: HashMap::new(),
+                formulas: HashMap::new(),
+            });
+        }
+
+        let end_row = (start_row + count).min(total);
+        let mut out_rows = Vec::with_capacity(end_row - start_row);
+        let mut out_styles = HashMap::new();
+        let mut out_raw = HashMap::new();
+        let mut out_formulas = HashMap::new();
+
+        let has_formulas = !sheet.formulas.is_empty();
+        let has_raw = !sheet.raw_cell_values.is_empty();
+
+        for disp_r in start_row..end_row {
+            let src_r = match &sheet.row_order {
+                Some(order) => order.get(disp_r).copied().unwrap_or(disp_r),
+                None => disp_r,
+            };
+            if let Some(r_vec) = sheet.rows.get(src_r) {
+                out_rows.push(r_vec.clone());
+            } else {
+                out_rows.push(Vec::new());
+            }
+            if let Some(sr) = sheet.style_rows.get(&src_r) {
+                out_styles.insert(disp_r, sr.clone());
+            }
+            if has_formulas {
+                for c in 0..sheet.total_cols {
+                    let k = format!("{},{}", src_r, c);
+                    if let Some(f) = sheet.formulas.get(&k) {
+                        out_formulas.insert(format!("{},{}", disp_r, c), f.clone());
+                    }
+                }
+            }
+            if has_raw {
+                for c in 0..sheet.total_cols {
+                    let k = format!("{},{}", src_r, c);
+                    if let Some(rv) = sheet.raw_cell_values.get(&k) {
+                        out_raw.insert(format!("{},{}", disp_r, c), rv.clone());
+                    }
+                }
+            }
+        }
+
+        Ok(ExcelSheetRowsPage {
+            start_row,
+            total_rows: total,
+            rows: out_rows,
+            style_rows: out_styles,
+            raw_cell_values: out_raw,
+            formulas: out_formulas,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn search_excel_sheet(
+    session_id: String,
+    sheet_name: String,
+    query: String,
+    max_hits: Option<usize>,
+) -> Result<ExcelSearchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Ok(ExcelSearchResult {
+                hits: Vec::new(),
+                total_found: 0,
+                truncated: false,
+                elapsed_ms: 0,
+            });
+        }
+        let cap = max_hits.unwrap_or(5_000).max(1);
+
+        let sess_arc = excel_sessions()
+            .get(&session_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| format!("Excel session not found: {}", session_id))?;
+
+        let sheet_arc = {
+            let sess = sess_arc.lock().map_err(|_| "Session lock poisoned")?;
+            sess.sheets
+                .get(&sheet_name)
+                .map(Arc::clone)
+                .ok_or_else(|| format!("Sheet '{}' not loaded", sheet_name))?
+        };
+
+        let sheet = sheet_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+        let mut hits = Vec::new();
+        let mut total_found = 0usize;
+        let mut truncated = false;
+        let is_ascii_q = q.is_ascii();
+        let q_bytes = q.as_bytes();
+
+        let total = sheet.rows.len();
+        for disp_r in 0..total {
+            let src_r = match &sheet.row_order {
+                Some(order) => order.get(disp_r).copied().unwrap_or(disp_r),
+                None => disp_r,
+            };
+            let Some(row) = sheet.rows.get(src_r) else {
+                continue;
+            };
+            for (c, cell) in row.iter().enumerate() {
+                if cell.is_empty() {
+                    continue;
+                }
+                let matched = if is_ascii_q && cell.is_ascii() {
+                    cell.as_bytes()
+                        .windows(q_bytes.len())
+                        .any(|w| w.eq_ignore_ascii_case(q_bytes))
+                } else {
+                    cell.to_lowercase().contains(&q)
+                };
+                if matched {
+                    total_found += 1;
+                    if hits.len() < cap {
+                        hits.push(ExcelSearchHit { row: disp_r, col: c });
+                    } else {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+
+        Ok(ExcelSearchResult {
+            hits,
+            total_found,
+            truncated,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn classify_cell_for_sort(raw: &str) -> (u8, f64) {
+    let s = raw.trim();
+    if s.is_empty() {
+        return (3, 0.0);
+    }
+    if s.eq_ignore_ascii_case("TRUE") {
+        return (2, 1.0);
+    }
+    if s.eq_ignore_ascii_case("FALSE") {
+        return (2, 0.0);
+    }
+    let cleaned: String = s
+        .trim_start_matches(|c: char| matches!(c, '₩' | '$' | '€' | '£' | '¥' | ' '))
+        .trim_end_matches(|c: char| matches!(c, '%' | ' '))
+        .chars()
+        .filter(|&c| c != ',')
+        .collect();
+    if let Ok(n) = cleaned.parse::<f64>() {
+        if n.is_finite() {
+            return (0, n);
+        }
+    }
+    (1, 0.0)
+}
+
+#[tauri::command]
+pub async fn sort_excel_sheet(
+    session_id: String,
+    sheet_name: String,
+    col: Option<usize>,
+    dir: Option<String>,
+) -> Result<ExcelSortResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let sess_arc = excel_sessions()
+            .get(&session_id)
+            .map(|e| Arc::clone(e.value()))
+            .ok_or_else(|| format!("Excel session not found: {}", session_id))?;
+
+        let sheet_arc = {
+            let sess = sess_arc.lock().map_err(|_| "Session lock poisoned")?;
+            sess.sheets
+                .get(&sheet_name)
+                .map(Arc::clone)
+                .ok_or_else(|| format!("Sheet '{}' not loaded", sheet_name))?
+        };
+
+        let mut sheet = sheet_arc.lock().map_err(|_| "Sheet lock poisoned")?;
+        let total = sheet.rows.len();
+
+        let Some(sort_col) = col else {
+            sheet.row_order = None;
+            return Ok(ExcelSortResult {
+                total_rows: total,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            });
+        };
+
+        if total <= 1 {
+            return Ok(ExcelSortResult {
+                total_rows: total,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            });
+        }
+
+        let desc = dir.as_deref() == Some("desc");
+        let header_count = sheet
+            .auto_filter
+            .as_ref()
+            .map(|af| af.start_row + 1)
+            .unwrap_or(1)
+            .min(total);
+        let body_end = sheet
+            .auto_filter
+            .as_ref()
+            .map(|af| (af.end_row + 1).min(total))
+            .unwrap_or(total);
+
+        let mut body_indices: Vec<usize> = (header_count..body_end).collect();
+        body_indices.sort_by(|&ia, &ib| {
+            let sa = sheet
+                .rows
+                .get(ia)
+                .and_then(|r| r.get(sort_col))
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            let sb = sheet
+                .rows
+                .get(ib)
+                .and_then(|r| r.get(sort_col))
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            let (ra, na) = classify_cell_for_sort(sa);
+            let (rb, nb) = classify_cell_for_sort(sb);
+
+            // Empty cells always go to the bottom
+            if ra == 3 && rb == 3 {
+                return ia.cmp(&ib);
+            }
+            if ra == 3 {
+                return CmpOrdering::Greater;
+            }
+            if rb == 3 {
+                return CmpOrdering::Less;
+            }
+
+            let ord = if ra != rb {
+                ra.cmp(&rb)
+            } else if ra == 0 || ra == 2 {
+                na.partial_cmp(&nb).unwrap_or(CmpOrdering::Equal)
+            } else {
+                sa.to_lowercase().cmp(&sb.to_lowercase())
+            };
+
+            let directed = if desc { ord.reverse() } else { ord };
+            if directed == CmpOrdering::Equal {
+                ia.cmp(&ib)
+            } else {
+                directed
+            }
+        });
+
+        let mut order = Vec::with_capacity(total);
+        for r in 0..header_count {
+            order.push(r);
+        }
+        order.extend(body_indices);
+        for r in body_end..total {
+            order.push(r);
+        }
+        sheet.row_order = Some(order);
+
+        Ok(ExcelSortResult {
+            total_rows: total,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn close_excel_session(session_id: String) {
+    if let Some((_, sess_arc)) = excel_sessions().remove(&session_id) {
+        if let Ok(sess) = sess_arc.lock() {
+            sess.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    #[test]
+    fn test_real_100mb_excel_streaming_if_present() {
+        let sample = Path::new("..\\test_100mb_3sheets.xlsx");
+        if !sample.exists() {
+            return;
+        }
+        tauri::async_runtime::block_on(async {
+            let meta1 = open_excel_sheet(
+                sample.to_string_lossy().to_string(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            println!(
+                "[100MB Excel v3] Sheet 1 '{}' FIRST SCREEN ready: {} rows x {} cols in {} ms (is_loading_more={})",
+                meta1.selected_sheet, meta1.total_rows, meta1.total_cols, meta1.open_ms, meta1.is_loading_more
+            );
+            assert!(meta1.total_rows >= 1_500);
+            assert!(meta1.open_ms < 2_000, "First screen should open super fast!");
+
+            // Wait for background full load to complete
+            let t_bg = Instant::now();
+            loop {
+                let st = get_excel_load_status(meta1.session_id.clone(), meta1.selected_sheet.clone())
+                    .await
+                    .unwrap();
+                if !st.is_loading_more {
+                    println!(
+                        "[100MB Excel v3] Sheet 1 FULL load complete: {} rows in {} ms total",
+                        st.total_rows,
+                        meta1.open_ms + t_bg.elapsed().as_millis() as u64
+                    );
+                    assert!(st.total_rows > 100_000);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+
+            let t_page = Instant::now();
+            let page = get_excel_sheet_rows(
+                meta1.session_id.clone(),
+                meta1.selected_sheet.clone(),
+                100_000,
+                100,
+            )
+            .await
+            .unwrap();
+            println!(
+                "[100MB Excel v3] Fetched 100 rows at row 100,000 in {} us",
+                t_page.elapsed().as_micros()
+            );
+            assert_eq!(page.rows.len(), 100);
+
+            // Switch to Sheet 2 (already pre-warming or instant first screen!)
+            let meta2 = open_excel_sheet(
+                sample.to_string_lossy().to_string(),
+                Some(meta1.sheet_names[1].clone()),
+                Some(meta1.session_id.clone()),
+                None,
+            )
+            .await
+            .unwrap();
+            println!(
+                "[100MB Excel v3] Sheet 2 '{}' tab switch: {} rows in {} ms (is_loading_more={})",
+                meta2.selected_sheet, meta2.total_rows, meta2.open_ms, meta2.is_loading_more
+            );
+            assert!(meta2.open_ms < 2_000);
+
+            close_excel_session(meta1.session_id);
+        });
+    }
 }
